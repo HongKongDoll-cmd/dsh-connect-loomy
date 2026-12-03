@@ -38,7 +38,11 @@ export interface LoomyShim {
 
 const LOOMY_CLIENT_VERSION = '0.9.39'
 export const MIN_LOOMY_IMAGE_DIM = 56
-const LOOMY_OVERSIZE_BYTES_THRESHOLD = 3_500_000
+// Measured against Loomy gateway (iflytek-spark-loomy-2): requests over ~2 MB
+// are rejected with "内容太长了" or "请求有误". Keep the threshold below that
+// so we map to 413 early and DSH triggers automatic /compact instead of
+// showing a generic 400 that the user cannot act on.
+export const LOOMY_OVERSIZE_BYTES_THRESHOLD = 2_000_000
 
 function constantTimeEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a)
@@ -67,7 +71,13 @@ function sendOpenAiError(
 }
 
 export function isGenericLoomyBadRequest(status: number, message: string): boolean {
-  return status === 400 && /请求有误|更新应用版本/i.test(message)
+  return status === 400 && /请求有误|更新应用版本|内容太长/i.test(message)
+}
+
+/** Detect Loomy context-overflow / oversized-request errors regardless of status. */
+export function isLoomyOverflowError(status: number, message: string): boolean {
+  return /内容太长|请求有误|更新应用版本|prompt is too long|context.?length|too many tokens/i.test(message)
+    || status === 413
 }
 
 /**
@@ -543,11 +553,13 @@ export function createLoomyShim(options: LoomyShimOptions): LoomyShim {
               }
               let mappedStatus = httpStatusForFailure(kind, upstreamRes.status)
               let msg = rawMsg
+              const bodyBytes = Buffer.byteLength(activePayload.body, 'utf8')
               if (isGenericLoomyBadRequest(upstreamRes.status, rawMsg)) {
-                const bodyBytes = Buffer.byteLength(activePayload.body, 'utf8')
-                if (bodyBytes > LOOMY_OVERSIZE_BYTES_THRESHOLD) {
+                if (/内容太长/i.test(rawMsg) || bodyBytes > LOOMY_OVERSIZE_BYTES_THRESHOLD) {
+                  // "内容太长" is Loomy's explicit context-overflow signal — always
+                  // map to 413 so DSH triggers /compact instead of showing a generic 400.
                   mappedStatus = 413
-                  msg = `${rawMsg} (request_too_large: ${(bodyBytes / 1_048_576).toFixed(1)} MB exceeds Loomy gateway limit)`
+                  msg = `${rawMsg} (request_too_large: ${(bodyBytes / 1_048_576).toFixed(1)} MB exceeds Loomy gateway limit — run /compact to reduce context)`
                 } else {
                   msg = `${rawMsg}（通常由不兼容图片、空消息或超长上下文引起，可开启兼容模式或用 /compact 压缩会话后重试）`
                 }

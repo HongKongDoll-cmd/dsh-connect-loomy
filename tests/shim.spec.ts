@@ -352,4 +352,39 @@ describe('createLoomyShim', () => {
     const json = (await res.json()) as { choices: Array<{ message: { content: string } }> }
     expect(json.choices[0]?.message.content).toBe('recovered')
   })
+
+  it('maps Loomy "内容太长" 400 to HTTP 413 for context-overflow recovery', async () => {
+    const upstreamUrl = await startMockUpstream((_req, _body, res) => {
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        error: {
+          message: '内容太长了，请精简输入或开启新对话',
+          type: 'invalid_request_error',
+          code: 'UPSTREAM_ERROR',
+        },
+      }))
+    })
+
+    const failures: string[] = []
+    const shim = createLoomyShim({
+      resolveSession: async () => 'sess-long',
+      resolveBaseUrl: () => upstreamUrl,
+      onAccountFailure: (_acc, _m, _k, msg) => failures.push(msg),
+    })
+    cleanups.push(() => shim.close())
+    await shim.ready
+
+    const res = await fetch(`${shim.baseUrl()}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${shim.token()}` },
+      body: JSON.stringify({
+        model: 'deepseek-v4-flash-1017',
+        messages: [{ role: 'user', content: 'large context request' }],
+      }),
+    })
+
+    expect(res.status).toBe(413)
+    const body = await res.json() as { error?: { message?: string } }
+    expect(body.error?.message).toMatch(/request_too_large|内容太长/)
+  })
 })

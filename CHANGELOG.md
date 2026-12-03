@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-connect-loomy` will be documented in this file.
 
+## [0.2.2] - 2026-12-04
+
+### Fixed
+- Map Loomy `内容太长了，请精简输入或开启新对话` (HTTP 400) to HTTP 413 (`request_too_large`) so DSH triggers automatic `/compact` instead of presenting a generic 400 the user cannot act on. Previously this error was only covered by the `请求有误` regex, so requests just over the gateway's ~2 MB limit surfaced as an unrecoverable `INVALID_REQUEST`.
+- Lower `LOOMY_OVERSIZE_BYTES_THRESHOLD` from 3.5 MB to 2 MB, matching the measured Loomy gateway limit (`iflytek-spark-loomy-2` rejects payloads above ~2 MB with `内容太长` / `请求有误`).
+
 ## [0.2.1] - 2026-11-27
 
 ### Fixed
