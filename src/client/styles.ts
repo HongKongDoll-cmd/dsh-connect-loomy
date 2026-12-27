@@ -592,4 +592,45 @@ export const LOOMY_CLIENT_CSS = `
   border-color: var(--dsw-alias-brand-primary, #5686fe);
   background: rgba(86, 134, 254, 0.14);
 }
+.dsm-loomy-pool-summary {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, #c6c9d0);
+  background: var(--dsw-alias-bg-layer-1, rgba(0, 0, 0, 0.12));
+  border: 1px solid var(--dsw-alias-border-l1, rgba(128, 128, 128, 0.2));
+  font-variant-numeric: tabular-nums;
+}
+.dsm-loomy-checkin-banner {
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: rgba(34, 160, 107, 0.1);
+  border: 1px solid rgba(34, 160, 107, 0.32);
+}
+.dsm-loomy-checkin-banner-warn {
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+.dsm-loomy-checkin-banner-err {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+.dsm-loomy-checkin-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--dsw-alias-label-secondary, #c6c9d0);
+}
+.dsm-loomy-metric-sub {
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary, #9ea3ae);
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
 `

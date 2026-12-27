@@ -29,6 +29,7 @@ export const LOOMY_AUTH_QR_BIND_VERIFY_PATH = '/plugins/dsh-connect-loomy/auth/q
 export const LOOMY_AUTH_SMS_SEND_PATH = '/plugins/dsh-connect-loomy/auth/sms/send'
 export const LOOMY_AUTH_SMS_VERIFY_PATH = '/plugins/dsh-connect-loomy/auth/sms/verify'
 export const LOOMY_ACCOUNTS_ACTION_PATH = '/plugins/dsh-connect-loomy/accounts/action'
+export const LOOMY_CHECK_IN_PATH = '/plugins/dsh-connect-loomy/accounts/check-in'
 export const LOOMY_REDEEM_CODE_PATH = '/plugins/dsh-connect-loomy/points/redeem'
 export const LOOMY_SDK_INFO_PATH = '/plugins/dsh-connect-loomy/sdk/info'
 export const LOOMY_SETTINGS_SAVE_PATH = '/plugins/dsh-connect-loomy/settings'
@@ -83,16 +84,71 @@ export interface LoomyPointsRecord {
   createdAt: number
   pointsActual: number
   consumeSource?: string
+  balanceBefore?: number
+  balanceAfter?: number
+  dailyCycleDate?: string
 }
 
 export interface LoomyWebCredits {
   balance: number
   dailyBalance: number
   availableBalance: number
+  dailyQuota?: number
+  dailyConsumed?: number
+  dailyCycleDate?: string
+  syncedAt?: number
   totalRecords: number
   recentRecords: readonly LoomyPointsRecord[]
   teamBalance?: number
   teamName?: string
+}
+
+export interface LoomyAccountCheckInState {
+  cycleDate: string
+  checkedInToday: boolean
+  checkedInAt?: number
+  alreadyCheckedIn?: boolean
+  rewardPoints?: number
+  lastMessage?: string
+  lastError?: string
+  dailyQuota?: number
+  dailyConsumed?: number
+}
+
+export type LoomyCheckInOutcomeStatus = 'success' | 'already' | 'failed' | 'skipped'
+
+export interface LoomyCheckInResultItem {
+  accountId: string
+  label: string
+  status: LoomyCheckInOutcomeStatus
+  message: string
+  cycleDate?: string
+  rewardPoints?: number
+  dailyBalance?: number
+  permanentBalance?: number
+  availableBalance?: number
+  error?: string
+  code?: string
+}
+
+export interface LoomyCheckInResponse {
+  mode: 'single' | 'all'
+  total: number
+  succeeded: number
+  alreadyCheckedIn: number
+  failed: number
+  skippedDisabled: number
+  results: readonly LoomyCheckInResultItem[]
+  usage: LoomyWebUsage
+}
+
+export interface LoomyCreditsSummary {
+  totalAvailable: number
+  totalDaily: number
+  totalPermanent: number
+  checkedInCount: number
+  enabledCount: number
+  loadedCount: number
 }
 
 export interface LoomyWebAccount {
@@ -111,6 +167,7 @@ export interface LoomyWebAccount {
   modelExclusions?: readonly LoomyModelExclusion[]
   credits?: LoomyWebCredits
   creditsError?: string
+  checkIn?: LoomyAccountCheckInState
 }
 
 export interface LoomyAutoSwitchEvent {
@@ -155,6 +212,7 @@ export interface LoomyWebUsage {
   accounts: readonly LoomyWebAccount[]
   credits?: LoomyWebCredits
   creditsError?: string
+  creditsSummary?: LoomyCreditsSummary
   models: readonly LoomyWebModel[]
   enabledModelIds: readonly string[]
   imageModelIds: readonly string[]

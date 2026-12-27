@@ -8,7 +8,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type { LoomyAccountPool } from './account-pool.ts'
-import type { LoomyAccountRecord, LoomyCredentialStore } from './auth.ts'
+import { accountLabelOf, type LoomyAccountRecord, type LoomyCredentialStore } from './auth.ts'
+import { isValidCycleDate, shanghaiDateKey, type LoomyCheckInStore } from './checkin.ts'
 import type { LoomyModelInfo } from './catalog.ts'
 import { toWebModels } from './catalog.ts'
 import { hostMatchesListener, originIsLoopback } from './loopback.ts'
@@ -33,6 +34,7 @@ import {
   LOOMY_AUTH_SMS_SEND_PATH,
   LOOMY_AUTH_SMS_VERIFY_PATH,
   LOOMY_AUTH_TOKEN_PATH,
+  LOOMY_CHECK_IN_PATH,
   LOOMY_MODELS_PROBE_PATH,
   LOOMY_MODELS_REFRESH_PATH,
   LOOMY_REDEEM_CODE_PATH,
@@ -40,6 +42,9 @@ import {
   LOOMY_SETTINGS_SAVE_PATH,
   LOOMY_USAGE_PATH,
   type LoomyAutoSwitchEvent,
+  type LoomyCheckInResponse,
+  type LoomyCheckInResultItem,
+  type LoomyCreditsSummary,
   type LoomyModelProbeResult,
   type LoomySdkInfo,
   type LoomyWebAccount,
@@ -52,6 +57,8 @@ export interface LoomyStatusRouteDeps {
   store: LoomyCredentialStore
   pool: LoomyAccountPool
   client: LoomyUpstreamClient
+  checkInStore?: LoomyCheckInStore
+  checkInDelayMs?: number
   enabled(): boolean
   baseUrl(): string
   rosterModels(): readonly LoomyModelInfo[]
@@ -104,7 +111,16 @@ function safeErrorMessage(error: unknown): string {
   return msg.slice(0, 400)
 }
 
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve()
+  return new Promise(resolve => { setTimeout(resolve, ms) })
+}
+
 export function registerLoomyStatusRoutes(ctx: Context, deps: LoomyStatusRouteDeps): () => void {
+  const checkInDelayMs = Math.max(0, deps.checkInDelayMs ?? 400)
+  const inFlightCheckIns = new Set<string>()
+  let batchCheckInRunning = false
+
   const guard = (req: IncomingMessage, res: ServerResponse): boolean => {
     const localAddr = req.socket.localAddress
     if (!hostMatchesListener(req.headers.host, localAddr)) {
@@ -141,6 +157,22 @@ export function registerLoomyStatusRoutes(ctx: Context, deps: LoomyStatusRouteDe
       }
     }
 
+    const checkIn = deps.checkInStore?.get(account.id, Date.now(), credits?.dailyCycleDate)
+    if (credits !== undefined && checkIn !== undefined) {
+      const mergedQuota = credits.dailyQuota ?? (checkIn.checkedInToday ? checkIn.dailyQuota : undefined)
+      const derivedConsumed = mergedQuota !== undefined && credits.dailyBalance <= mergedQuota
+        ? Math.max(0, mergedQuota - credits.dailyBalance)
+        : undefined
+      const mergedConsumed = credits.dailyConsumed ?? derivedConsumed ?? (checkIn.checkedInToday ? checkIn.dailyConsumed : undefined)
+      const mergedCycleDate = credits.dailyCycleDate ?? (checkIn.checkedInToday ? checkIn.cycleDate : undefined)
+      credits = {
+        ...credits,
+        ...(mergedQuota !== undefined ? { dailyQuota: mergedQuota } : {}),
+        ...(mergedConsumed !== undefined ? { dailyConsumed: mergedConsumed } : {}),
+        ...(mergedCycleDate !== undefined ? { dailyCycleDate: mergedCycleDate } : {}),
+      }
+    }
+
     const healthInfo = deps.pool.healthOf(account)
     return {
       id: account.id,
@@ -158,6 +190,117 @@ export function registerLoomyStatusRoutes(ctx: Context, deps: LoomyStatusRouteDe
       ...(isInternal !== undefined ? { isInternal } : {}),
       ...(credits !== undefined ? { credits } : {}),
       ...(creditsError !== undefined ? { creditsError } : {}),
+      ...(checkIn !== undefined ? { checkIn } : {}),
+    }
+  }
+
+  const performAccountCheckIn = async (
+    account: LoomyAccountRecord,
+    baseUrl: string,
+  ): Promise<LoomyCheckInResultItem> => {
+    const label = accountLabelOf(account)
+    if (!account.enabled) {
+      return {
+        accountId: account.id,
+        label,
+        status: 'skipped',
+        message: '账号已停用，已跳过',
+      }
+    }
+    if (inFlightCheckIns.has(account.id)) {
+      return {
+        accountId: account.id,
+        label,
+        status: 'failed',
+        message: '该账号正在签到中，请勿重复提交',
+        error: '该账号正在签到中',
+        code: 'IN_FLIGHT',
+      }
+    }
+    inFlightCheckIns.add(account.id)
+    try {
+      let prevDaily: number | undefined
+      try {
+        const before = await deps.client.fetchCredits(baseUrl, account.session)
+        prevDaily = before.credits.dailyBalance
+      } catch {
+        // Best-effort snapshot before check-in; proceed directly to first-login
+      }
+
+      const fl = await deps.client.checkIn(baseUrl, account.session)
+      const cycleDate = isValidCycleDate(fl.dailyCycleDate) ? fl.dailyCycleDate.trim() : shanghaiDateKey()
+
+      let freshDaily = fl.dailyBalance
+      let freshPerm = fl.permanentBalance
+      let freshAvail = fl.currentBalance ?? (
+        freshDaily !== undefined && freshPerm !== undefined ? freshDaily + freshPerm : undefined
+      )
+
+      try {
+        const after = await deps.client.fetchCredits(baseUrl, account.session)
+        freshDaily = after.credits.dailyBalance
+        freshPerm = after.credits.balance
+        freshAvail = after.credits.availableBalance
+      } catch {
+        // Fall back to balances returned directly by first-login
+      }
+
+      if (freshAvail !== undefined && Number.isFinite(freshAvail)) {
+        deps.pool.recordBalance(account.id, freshAvail)
+      }
+
+      const dailyDelta = prevDaily !== undefined && freshDaily !== undefined
+        ? Math.max(0, freshDaily - prevDaily)
+        : 0
+      const rewardPoints = fl.explicitRewardPoints + dailyDelta
+      const isAlready = fl.alreadyProcessed && rewardPoints === 0
+      const dailyInfo = freshDaily !== undefined
+        ? (fl.dailyQuota !== undefined ? `每日积分 ${freshDaily}/${fl.dailyQuota}` : `每日积分 ${freshDaily}`)
+        : ''
+      const message = isAlready
+        ? `今日已签到${dailyInfo ? `（${dailyInfo}）` : ''}`
+        : rewardPoints > 0
+          ? `签到成功 +${rewardPoints}${dailyInfo ? `（${dailyInfo}）` : ''}`
+          : `签到成功${dailyInfo ? `（${dailyInfo}）` : ''}`
+
+      deps.checkInStore?.recordSuccess(account.id, {
+        cycleDate,
+        alreadyCheckedIn: isAlready,
+        ...(rewardPoints > 0 ? { rewardPoints } : {}),
+        ...(fl.dailyQuota !== undefined ? { dailyQuota: fl.dailyQuota } : {}),
+        ...(fl.dailyConsumed !== undefined ? { dailyConsumed: fl.dailyConsumed } : {}),
+        lastMessage: message,
+      })
+
+      return {
+        accountId: account.id,
+        label,
+        status: isAlready ? 'already' : 'success',
+        message,
+        cycleDate,
+        ...(rewardPoints > 0 ? { rewardPoints } : {}),
+        ...(freshDaily !== undefined ? { dailyBalance: freshDaily } : {}),
+        ...(freshPerm !== undefined ? { permanentBalance: freshPerm } : {}),
+        ...(freshAvail !== undefined ? { availableBalance: freshAvail } : {}),
+      }
+    } catch (error: unknown) {
+      const msg = safeErrorMessage(error)
+      const isAuthError = error instanceof LoomyApiError && error.isAuthError
+      const code = error instanceof LoomyApiError ? error.code : undefined
+      if (isAuthError) {
+        deps.pool.recordFailure(account.id, '*', 'auth-expired', msg)
+      }
+      deps.checkInStore?.recordFailure(account.id, msg)
+      return {
+        accountId: account.id,
+        label,
+        status: 'failed',
+        message: isAuthError ? `登录态已失效：${msg}` : `签到失败：${msg}`,
+        error: msg,
+        ...(code !== undefined ? { code } : {}),
+      }
+    } finally {
+      inFlightCheckIns.delete(account.id)
     }
   }
 
@@ -176,6 +319,32 @@ export function registerLoomyStatusRoutes(ctx: Context, deps: LoomyStatusRouteDe
       rawAccounts.map(acc => enrichAccount(acc, selectedAccountId, baseUrl)),
     )
 
+    const enabledWebAccounts = webAccounts.filter(a => a.enabled)
+    let totalAvailable = 0
+    let totalDaily = 0
+    let totalPermanent = 0
+    let loadedCount = 0
+    let checkedInCount = 0
+    for (const acc of enabledWebAccounts) {
+      if (acc.credits !== undefined) {
+        totalAvailable += acc.credits.availableBalance
+        totalDaily += acc.credits.dailyBalance
+        totalPermanent += acc.credits.balance
+        loadedCount += 1
+      }
+      if (acc.checkIn?.checkedInToday) {
+        checkedInCount += 1
+      }
+    }
+    const creditsSummary: LoomyCreditsSummary = {
+      totalAvailable,
+      totalDaily,
+      totalPermanent,
+      checkedInCount,
+      enabledCount: enabledWebAccounts.length,
+      loadedCount,
+    }
+
     const primaryAccount = webAccounts.find(a => a.active) ?? webAccounts.find(a => a.enabled) ?? webAccounts[0]
 
     const common = {
@@ -183,6 +352,7 @@ export function registerLoomyStatusRoutes(ctx: Context, deps: LoomyStatusRouteDe
       baseUrl,
       ...(selectedAccountId !== undefined ? { activeAccountId: selectedAccountId } : {}),
       accounts: webAccounts,
+      creditsSummary,
       models,
       enabledModelIds,
       imageModelIds,
@@ -252,6 +422,11 @@ export function registerLoomyStatusRoutes(ctx: Context, deps: LoomyStatusRouteDe
       { select: true },
     )
     deps.pool.clearAccountFailures(saved.id)
+    try {
+      await performAccountCheckIn(saved, deps.baseUrl())
+    } catch {
+      // Non-fatal; user can retry check-in from the panel
+    }
     try {
       await deps.refreshCatalog(saved.session)
     } catch {
@@ -518,6 +693,7 @@ export function registerLoomyStatusRoutes(ctx: Context, deps: LoomyStatusRouteDe
           if (action === 'enable') deps.pool.clearAccountFailures(accountId)
         } else if (action === 'remove') {
           deps.pool.clearAccountFailures(accountId)
+          deps.checkInStore?.remove(accountId)
           if (!deps.store.removeAccount(accountId)) {
             return sendJson(res, 404, { error: '账号不存在' })
           }
@@ -594,6 +770,111 @@ export function registerLoomyStatusRoutes(ctx: Context, deps: LoomyStatusRouteDe
         if (modelId === '') return sendJson(res, 400, { error: '缺少模型 ID' })
         const result = await deps.probeModel(modelId)
         sendJson(res, 200, result)
+      } catch (error: unknown) {
+        sendJson(res, 500, { error: safeErrorMessage(error) })
+      }
+    },
+  }))
+
+  // --- Single / Batch Daily Check-in ---
+  disposers.push(ctx.webServer.register({
+    kind: 'exact',
+    path: LOOMY_CHECK_IN_PATH,
+    handler: async (req, res) => {
+      if (!guard(req, res)) return
+      if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' })
+      try {
+        const body = await readJsonBody(req)
+        const accountId = typeof body.accountId === 'string' ? body.accountId.trim() : ''
+        const isAll = body.all === true || accountId === ''
+        const force = body.force === true
+        const baseUrl = deps.baseUrl()
+        const { accounts } = deps.store.listAccounts({ rescanDesktop: false })
+
+        if (!isAll) {
+          const target = accounts.find(a => a.id === accountId)
+          if (!target) return sendJson(res, 404, { error: '账号不存在' })
+          if (!target.enabled) return sendJson(res, 400, { error: '该账号已停用，请先启用后再签到' })
+          if (inFlightCheckIns.has(target.id)) {
+            return sendJson(res, 409, { error: '该账号正在签到中，请稍候' })
+          }
+
+          const item = await performAccountCheckIn(target, baseUrl)
+          const response: LoomyCheckInResponse = {
+            mode: 'single',
+            total: 1,
+            succeeded: item.status === 'success' ? 1 : 0,
+            alreadyCheckedIn: item.status === 'already' ? 1 : 0,
+            failed: item.status === 'failed' ? 1 : 0,
+            skippedDisabled: item.status === 'skipped' ? 1 : 0,
+            results: [item],
+            usage: await buildUsage(),
+          }
+          sendJson(res, 200, response)
+          return
+        }
+
+        if (batchCheckInRunning) {
+          return sendJson(res, 409, { error: '批量签到正在进行中，请稍候' })
+        }
+        batchCheckInRunning = true
+        const results: LoomyCheckInResultItem[] = []
+        let succeeded = 0
+        let alreadyCheckedIn = 0
+        let failed = 0
+        let skippedDisabled = 0
+        let madeUpstreamCall = false
+
+        try {
+          for (const acc of accounts) {
+            if (!acc.enabled) {
+              skippedDisabled += 1
+              results.push({
+                accountId: acc.id,
+                label: accountLabelOf(acc),
+                status: 'skipped',
+                message: '账号已停用，已跳过',
+              })
+              continue
+            }
+            if (!force && deps.checkInStore?.isCheckedInToday(acc.id)) {
+              alreadyCheckedIn += 1
+              const existing = deps.checkInStore.get(acc.id)
+              results.push({
+                accountId: acc.id,
+                label: accountLabelOf(acc),
+                status: 'already',
+                message: '今日已签到，已自动跳过',
+                cycleDate: existing.cycleDate,
+              })
+              continue
+            }
+            if (madeUpstreamCall && checkInDelayMs > 0) {
+              await sleep(checkInDelayMs)
+            }
+            madeUpstreamCall = true
+            const item = await performAccountCheckIn(acc, baseUrl)
+            results.push(item)
+            if (item.status === 'success') succeeded += 1
+            else if (item.status === 'already') alreadyCheckedIn += 1
+            else if (item.status === 'failed') failed += 1
+            else skippedDisabled += 1
+          }
+        } finally {
+          batchCheckInRunning = false
+        }
+
+        const response: LoomyCheckInResponse = {
+          mode: 'all',
+          total: accounts.length,
+          succeeded,
+          alreadyCheckedIn,
+          failed,
+          skippedDisabled,
+          results,
+          usage: await buildUsage(),
+        }
+        sendJson(res, 200, response)
       } catch (error: unknown) {
         sendJson(res, 500, { error: safeErrorMessage(error) })
       }

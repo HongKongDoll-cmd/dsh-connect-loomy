@@ -3,8 +3,10 @@ import type { JSX } from 'react'
 import { createPortal } from 'react-dom'
 import {
   LOOMY_ACCOUNTS_ACTION_PATH,
+  LOOMY_CHECK_IN_PATH,
   LOOMY_DEFAULT_POLL_INTERVAL_MS,
   LOOMY_USAGE_PATH,
+  type LoomyCheckInResponse,
   type LoomyWebAccount,
   type LoomyWebUsage,
 } from '../status-paths.ts'
@@ -42,6 +44,8 @@ export function ComposerCredits(props: ComposerCreditsProps): JSX.Element | null
   const [usage, setUsage] = useState<LoomyWebUsage | undefined>(undefined)
   const [open, setOpen] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const [checkingIn, setCheckingIn] = useState(false)
+  const [checkInNote, setCheckInNote] = useState<string | undefined>(undefined)
 
   const rootRef = useRef<HTMLDivElement | null>(null)
   const anchorRef = useRef<HTMLButtonElement | null>(null)
@@ -83,6 +87,31 @@ export function ComposerCredits(props: ComposerCreditsProps): JSX.Element | null
     }
   }
 
+  const checkInActive = async (accountId: string): Promise<void> => {
+    if (checkingIn) return
+    setCheckingIn(true)
+    setCheckInNote(undefined)
+    try {
+      const res = await fetch(resolveRequestUrl(LOOMY_CHECK_IN_PATH), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ accountId }),
+      })
+      const data = (await res.json()) as LoomyCheckInResponse & { error?: string }
+      if (!res.ok) {
+        setCheckInNote(data.error ?? `HTTP ${res.status}`)
+        return
+      }
+      if (data.usage) setUsage(data.usage)
+      setCheckInNote(data.results[0]?.message)
+    } catch (error: unknown) {
+      setCheckInNote(error instanceof Error ? error.message : String(error))
+    } finally {
+      setCheckingIn(false)
+    }
+  }
+
   useEffect(() => {
     void fetchUsage()
   }, [fetchUsage])
@@ -115,6 +144,9 @@ export function ComposerCredits(props: ComposerCreditsProps): JSX.Element | null
   const label = usage?.status === 'signed-in' && usage.credits !== undefined
     ? `${prefix} · ${usage.credits.availableBalance.toLocaleString()}`
     : t('pill.noBalance')
+  const pillTitle = usage?.status === 'signed-in' && usage.credits !== undefined
+    ? `${t('credits.available')} ${usage.credits.availableBalance.toLocaleString()}（${t('credits.source.daily')} ${usage.credits.dailyBalance.toLocaleString()} / ${t('credits.source.permanent')} ${usage.credits.balance.toLocaleString()}）`
+    : undefined
 
   const popover = open && typeof document !== 'undefined'
     ? createPortal(
@@ -126,6 +158,20 @@ export function ComposerCredits(props: ComposerCreditsProps): JSX.Element | null
         <div className="dsm-loomy-header">
           <strong>{t('credits.title')}</strong>
           <div className="dsm-loomy-actions">
+            {usage?.account?.enabled && (
+              <button
+                type="button"
+                className="dsm-loomy-btn"
+                disabled={checkingIn || usage.account.checkIn?.checkedInToday === true}
+                onClick={() => { if (usage.account) void checkInActive(usage.account.id) }}
+              >
+                {checkingIn
+                  ? t('checkin.btn.running')
+                  : usage.account.checkIn?.checkedInToday
+                    ? t('checkin.btn.done')
+                    : t('checkin.btn.one')}
+              </button>
+            )}
             <button
               type="button"
               className="dsm-loomy-btn"
@@ -157,12 +203,18 @@ export function ComposerCredits(props: ComposerCreditsProps): JSX.Element | null
             </div>
             <div className="dsm-loomy-row" style={{ justifyContent: 'space-between' }}>
               <span className="dsm-loomy-muted">{t('credits.daily')}</span>
-              <span>{usage.credits.dailyBalance.toLocaleString()}</span>
+              <span>
+                {usage.credits.dailyBalance.toLocaleString()}
+                {usage.credits.dailyQuota !== undefined && (
+                  <span className="dsm-loomy-muted"> / {usage.credits.dailyQuota.toLocaleString()}</span>
+                )}
+              </span>
             </div>
             <div className="dsm-loomy-row" style={{ justifyContent: 'space-between' }}>
               <span className="dsm-loomy-muted">{t('credits.permanent')}</span>
               <span>{usage.credits.balance.toLocaleString()}</span>
             </div>
+            {checkInNote && <div className="dsm-loomy-muted">{checkInNote}</div>}
           </>
         ) : (
           <div className="dsm-loomy-muted">
@@ -189,8 +241,15 @@ export function ComposerCredits(props: ComposerCreditsProps): JSX.Element | null
                     <span className="dsm-loomy-muted"> · {t(`accounts.health.${acc.health}` as LoomySettingsKey)}</span>
                   )}
                 </span>
-                <span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 500 }}>
-                  {acc.credits ? acc.credits.availableBalance.toLocaleString() : '—'}
+                <span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 500, textAlign: 'right' }}>
+                  {acc.credits ? (
+                    <>
+                      <span>{acc.credits.availableBalance.toLocaleString()}</span>
+                      <span className="dsm-loomy-muted" style={{ marginLeft: 4, fontSize: 11, fontWeight: 400 }}>
+                        ({t('credits.source.daily')} {acc.credits.dailyBalance.toLocaleString()})
+                      </span>
+                    </>
+                  ) : '—'}
                 </span>
               </button>
             ))}
@@ -201,7 +260,14 @@ export function ComposerCredits(props: ComposerCreditsProps): JSX.Element | null
           <div className="dsm-loomy-ledger">
             {usage.credits.recentRecords.slice(0, 4).map(rec => (
               <div key={rec.ledgerId || `${rec.createdAt}-${rec.modelName}`} className="dsm-loomy-ledger-item">
-                <span>{rec.modelName ?? rec.description}</span>
+                <span className="dsm-loomy-row" style={{ gap: 4 }}>
+                  {rec.direction === 'debit' && (rec.consumeSource === 'daily' || rec.consumeSource === 'permanent' || rec.consumeSource === 'team') && (
+                    <span className={`dsm-loomy-badge ${rec.consumeSource === 'daily' ? 'dsm-loomy-badge-ok' : rec.consumeSource === 'team' ? 'dsm-loomy-badge-info' : 'dsm-loomy-badge-warn'}`}>
+                      {t(`credits.source.${rec.consumeSource}` as LoomySettingsKey)}
+                    </span>
+                  )}
+                  <span>{rec.modelName ?? rec.description}</span>
+                </span>
                 <span>{rec.direction === 'credit' ? `+${rec.pointsActual}` : `-${rec.pointsActual}`}</span>
               </div>
             ))}
@@ -218,6 +284,7 @@ export function ComposerCredits(props: ComposerCreditsProps): JSX.Element | null
         ref={anchorRef}
         type="button"
         className="dsm-loomy-pill"
+        title={pillTitle}
         onClick={() => setOpen(v => !v)}
       >
         {label}

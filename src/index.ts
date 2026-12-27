@@ -19,6 +19,7 @@ import {
   defaultVaultFilePath,
   LoomyCredentialStore,
 } from './auth.ts'
+import { LoomyCheckInStore } from './checkin.ts'
 import {
   deriveCatalog,
   FALLBACK_LOOMY_MODELS,
@@ -55,6 +56,7 @@ export {
   extractSessionsFromLevelDbText,
   maskPhoneNumber,
 } from './auth.ts'
+export { LoomyCheckInStore, isValidCycleDate, shanghaiDateKey } from './checkin.ts'
 export {
   FALLBACK_LOOMY_MODELS,
   LoomyCatalog,
@@ -169,6 +171,9 @@ export function apply(ctx: Context, config: LoomyConfig): void {
   }
 
   const store = new LoomyCredentialStore({ vaultFilePath })
+  const checkInStore = new LoomyCheckInStore({
+    stateFilePath: path.join(path.dirname(vaultFilePath), 'checkin-state.json'),
+  })
   const pool = new LoomyAccountPool()
   const client = new LoomyUpstreamClient()
 
@@ -188,6 +193,27 @@ export function apply(ctx: Context, config: LoomyConfig): void {
   let adapterHandle: LoomyAdapter | undefined
   let releaseAdapter: (() => void) | undefined
   let releaseDirectory: (() => void) | undefined
+  const balanceRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+  const scheduleAccountBalanceRefresh = (accountId: string): void => {
+    if (stopped || !accountId) return
+    const prev = balanceRefreshTimers.get(accountId)
+    if (prev !== undefined) clearTimeout(prev)
+    const timer = setTimeout(() => {
+      balanceRefreshTimers.delete(accountId)
+      if (stopped) return
+      const target = store.listAccounts({ rescanDesktop: false }).accounts.find(a => a.id === accountId && a.enabled)
+      if (!target) return
+      void client.fetchCredits(liveConfig.baseUrl, target.session)
+        .then(res => {
+          pool.recordBalance(accountId, res.credits.availableBalance)
+        })
+        .catch(() => {
+          // Non-fatal background sync
+        })
+    }, 1_500)
+    balanceRefreshTimers.set(accountId, timer)
+  }
 
   const shim = createLoomyShim({
     resolveCandidates: async (modelId) => {
@@ -197,6 +223,7 @@ export function apply(ctx: Context, config: LoomyConfig): void {
     resolveBaseUrl: () => liveConfig.baseUrl,
     onPointsConsumed: (model, points, accountId) => {
       lastPoints = { model, points, at: Date.now(), ...(accountId ? { accountId } : {}) }
+      if (accountId) scheduleAccountBalanceRefresh(accountId)
     },
     onAccountSuccess: (account, model) => {
       pool.recordSuccess(account.id, model)
@@ -388,6 +415,8 @@ export function apply(ctx: Context, config: LoomyConfig): void {
 
   ctx.effect(() => async () => {
     stopped = true
+    for (const timer of balanceRefreshTimers.values()) clearTimeout(timer)
+    balanceRefreshTimers.clear()
     releaseAdapter?.()
     releaseAdapter = undefined
     releaseDirectory?.()
@@ -408,6 +437,7 @@ export function apply(ctx: Context, config: LoomyConfig): void {
     store,
     pool,
     client,
+    checkInStore,
     enabled: () => liveConfig.enabled,
     baseUrl: () => liveConfig.baseUrl,
     rosterModels: () => roster,

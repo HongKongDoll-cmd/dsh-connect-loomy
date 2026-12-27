@@ -2,6 +2,26 @@
 
 All notable changes to `dsh-connect-loomy` will be documented in this file.
 
+## [0.3.0] - 2026-12-27
+
+### Added
+- **Daily check-in & full credit sync**:
+  - Added `LoomyUpstreamClient.checkIn()` calling Loomy's verified idempotent `POST /api/v1/points/first-login` endpoint to retrieve `alreadyProcessed`, `currentBalance`, `permanentBalance`, `dailyBalance`, `dailyQuota`, `dailyConsumed`, and server `dailyCycleDate`.
+  - Added `LoomyCheckInStore` (`src/checkin.ts`) persisting non-sensitive per-account check-in state in `$DSH_HOME/loomy-vault/checkin-state.json` (`0600`) with automatic cross-day reset aligned to `Asia/Shanghai` (UTC+8) and server `dailyCycleDate`.
+  - Added `POST /plugins/dsh-connect-loomy/accounts/check-in` supporting single-account check-in (`{ accountId }`) and rate-spaced batch check-in (`{ all: true }`), with duplicate in-flight guards, auto-skip for already-checked-in or disabled accounts, per-account error isolation, and immediate post-check-in balance refresh.
+  - Added pool-wide `creditsSummary` (`totalAvailable`, `totalDaily`, `totalPermanent`, `checkedInCount`, `enabledCount`, `loadedCount`) to `/usage`.
+  - Added per-account `签到` button, global `一键签到` button, check-in status badges, batch result summary banner (with failure reasons), daily quota/consumed display, and ledger source tags (`每日` / `永久` / `团队` with `balanceBefore → balanceAfter` tooltip) in both the settings card and the composer credits popover.
+  - Added unit tests in `tests/checkin.spec.ts` covering date helpers, persistence & cross-day reset, upstream parsing, and single/batch check-in route error isolation.
+
+### Fixed
+- Sync and display complete credit breakdowns (`availableBalance`, `dailyBalance`, `balance`, `dailyQuota`, `dailyConsumed`, `dailyCycleDate`) and refresh balances promptly after model calls finish (debounced host-side refresh in `onPointsConsumed` plus client-side refresh when `lastPointsConsumed.at` updates).
+- Fixed `LoomyUpstreamClient.claimDailyRewards()` pet-work snapshot parsing to match the live API schema (`config.version`, `config.tiers`, `status.rewardedTierIds`).
+- Guarded `ComposerCredits` ledger source badge rendering against unknown future `consumeSource` values.
+
+### Notes
+- Verified live against `loomyad.xunfei.cn`: Loomy has no separate `/points/checkin` endpoint; daily quota refresh and check-in confirmation are handled via `POST /api/v1/points/first-login`. Actual deduction priority between `daily` and `permanent` pools is determined server-side by Loomy (each ledger row reflects the real `consumeSource` returned by the API).
+- Includes existing `package.json` compatibility update (`engines.dsh >= 0.2.1` and open-ended DSH peer dependency ranges).
+
 ## [0.2.2] - 2026-12-04
 
 ### Fixed

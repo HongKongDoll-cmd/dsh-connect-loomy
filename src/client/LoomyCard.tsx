@@ -10,6 +10,7 @@ import {
   LOOMY_AUTH_SMS_SEND_PATH,
   LOOMY_AUTH_SMS_VERIFY_PATH,
   LOOMY_AUTH_TOKEN_PATH,
+  LOOMY_CHECK_IN_PATH,
   LOOMY_DEFAULT_POLL_INTERVAL_MS,
   LOOMY_MODELS_PROBE_PATH,
   LOOMY_MODELS_REFRESH_PATH,
@@ -18,6 +19,7 @@ import {
   LOOMY_SDK_INFO_PATH,
   LOOMY_SETTINGS_SAVE_PATH,
   LOOMY_USAGE_PATH,
+  type LoomyCheckInResponse,
   type LoomyModelProbeResult,
   type LoomySdkInfo,
   type LoomyWebAccount,
@@ -140,6 +142,10 @@ export function LoomyCard(props: Partial<LoomyCardInjected>): JSX.Element {
   const [redeemCodeInput, setRedeemCodeInput] = useState('')
   const [redeemFeedback, setRedeemFeedback] = useState<string | undefined>(undefined)
 
+  // Daily check-in state
+  const [checkInFeedback, setCheckInFeedback] = useState<LoomyCheckInResponse | undefined>(undefined)
+  const lastConsumedAtRef = useRef<number>(0)
+
   // Model drafts
   const [draftBaseUrl, setDraftBaseUrl] = useState('')
   const [draftEnabledIds, setDraftEnabledIds] = useState<string[]>([])
@@ -210,6 +216,18 @@ export function LoomyCard(props: Partial<LoomyCardInjected>): JSX.Element {
     }, interval)
     return () => { clearInterval(timer) }
   }, [usage?.pollIntervalMs, loadUsage])
+
+  // Refresh credits promptly when a new model call consumption timestamp arrives
+  useEffect(() => {
+    const at = usage?.lastPointsConsumed?.at ?? 0
+    if (at > 0 && lastConsumedAtRef.current > 0 && at > lastConsumedAtRef.current) {
+      const timer = setTimeout(() => { void loadUsage(false) }, 1_800)
+      lastConsumedAtRef.current = at
+      return () => { clearTimeout(timer) }
+    }
+    if (at > 0) lastConsumedAtRef.current = at
+    return undefined
+  }, [usage?.lastPointsConsumed?.at, loadUsage])
 
   useEffect(() => {
     if (sectionTab !== 'sdk') return
@@ -462,6 +480,71 @@ export function LoomyCard(props: Partial<LoomyCardInjected>): JSX.Element {
     if (trimmed === '') return
     const ok = await postAction(LOOMY_AUTH_TOKEN_PATH, 'save-token', { session: trimmed })
     if (ok && mountedRef.current) setTokenInput('')
+  }
+
+  const handleCheckIn = async (opts: { accountId?: string; all?: boolean }): Promise<void> => {
+    const key = opts.all ? 'checkin-all' : `checkin-${opts.accountId ?? 'one'}`
+    if (busyAction !== undefined) return
+    setBusyAction(key)
+    setActionError(undefined)
+    try {
+      const res = await fetch(resolveRequestUrl(LOOMY_CHECK_IN_PATH), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(opts.all ? { all: true } : { accountId: opts.accountId }),
+      })
+      const data = (await res.json()) as LoomyCheckInResponse & { error?: string }
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`)
+      if (!mountedRef.current) return
+      if (data.usage) {
+        setUsage(data.usage)
+        syncDraftsFromUsage(data.usage, false)
+      }
+      setCheckInFeedback(data)
+    } catch (error: unknown) {
+      if (mountedRef.current) {
+        setActionError(error instanceof Error ? error.message : String(error))
+      }
+    } finally {
+      if (mountedRef.current) setBusyAction(undefined)
+    }
+  }
+
+  const renderCheckInBadge = (acc: LoomyWebAccount): JSX.Element | null => {
+    if (!acc.enabled) return null
+    const ci = acc.checkIn
+    if (ci?.checkedInToday) {
+      return (
+        <span
+          className="dsm-loomy-badge dsm-loomy-badge-ok"
+          title={ci.lastMessage ?? (ci.cycleDate ? t('credits.cycleDate', { date: ci.cycleDate }) : undefined)}
+        >
+          {t('checkin.status.done')}
+        </span>
+      )
+    }
+    if (ci?.lastError) {
+      return (
+        <span className="dsm-loomy-badge dsm-loomy-badge-err" title={ci.lastError}>
+          {t('checkin.status.failed')}
+        </span>
+      )
+    }
+    return <span className="dsm-loomy-badge dsm-loomy-badge-muted">{t('checkin.status.pending')}</span>
+  }
+
+  const renderSourceBadge = (consumeSource: string | undefined): JSX.Element | null => {
+    if (consumeSource === 'daily') {
+      return <span className="dsm-loomy-badge dsm-loomy-badge-ok">{t('credits.source.daily')}</span>
+    }
+    if (consumeSource === 'permanent') {
+      return <span className="dsm-loomy-badge dsm-loomy-badge-warn">{t('credits.source.permanent')}</span>
+    }
+    if (consumeSource === 'team') {
+      return <span className="dsm-loomy-badge dsm-loomy-badge-info">{t('credits.source.team')}</span>
+    }
+    return null
   }
 
   const handleRedeemCode = async (): Promise<void> => {
@@ -773,12 +856,34 @@ export function LoomyCard(props: Partial<LoomyCardInjected>): JSX.Element {
         {usage?.status === 'signed-in' && usage.credits && (
           <div className="dsm-loomy-section">
             <div className="dsm-loomy-header">
-              <strong>
-                {t('credits.title')}
-                {usage.account ? ` · ${accountTitle(usage.account)}` : ''}
-              </strong>
-              {usage.account?.isInternal && (
-                <span className="dsm-loomy-badge dsm-loomy-badge-info">内部账号</span>
+              <div className="dsm-loomy-row" style={{ gap: 8 }}>
+                <strong>
+                  {t('credits.title')}
+                  {usage.account ? ` · ${accountTitle(usage.account)}` : ''}
+                </strong>
+                {usage.account?.isInternal && (
+                  <span className="dsm-loomy-badge dsm-loomy-badge-info">内部账号</span>
+                )}
+                {usage.account && renderCheckInBadge(usage.account)}
+                {usage.credits.dailyCycleDate && (
+                  <span className="dsm-loomy-muted">
+                    {t('credits.cycleDate', { date: usage.credits.dailyCycleDate })}
+                  </span>
+                )}
+              </div>
+              {usage.account && usage.account.enabled && (
+                <button
+                  type="button"
+                  className={`dsm-loomy-btn dsm-loomy-btn-xs${usage.account.checkIn?.checkedInToday ? '' : ' dsm-loomy-btn-primary'}`}
+                  disabled={busyAction !== undefined || usage.account.checkIn?.checkedInToday === true}
+                  onClick={() => { if (usage.account) void handleCheckIn({ accountId: usage.account.id }) }}
+                >
+                  {busyAction === `checkin-${usage.account.id}`
+                    ? t('checkin.btn.running')
+                    : usage.account.checkIn?.checkedInToday
+                      ? t('checkin.btn.done')
+                      : t('checkin.btn.one')}
+                </button>
               )}
             </div>
 
@@ -790,6 +895,14 @@ export function LoomyCard(props: Partial<LoomyCardInjected>): JSX.Element {
               <div className="dsm-loomy-metric">
                 <div className="dsm-loomy-metric-label">{t('credits.daily')}</div>
                 <div className="dsm-loomy-metric-val">{usage.credits.dailyBalance.toLocaleString()}</div>
+                {usage.credits.dailyQuota !== undefined && (
+                  <div className="dsm-loomy-metric-sub">
+                    {t('credits.dailyMeta', {
+                      consumed: (usage.credits.dailyConsumed ?? Math.max(0, usage.credits.dailyQuota - usage.credits.dailyBalance)).toLocaleString(),
+                      quota: usage.credits.dailyQuota.toLocaleString(),
+                    })}
+                  </div>
+                )}
               </div>
               <div className="dsm-loomy-metric">
                 <div className="dsm-loomy-metric-label">{t('credits.permanent')}</div>
@@ -804,6 +917,7 @@ export function LoomyCard(props: Partial<LoomyCardInjected>): JSX.Element {
                 </div>
               )}
             </div>
+            <div className="dsm-loomy-muted">{t('checkin.deductNote')}</div>
 
             {/* Redeem points code */}
             <div className="dsm-loomy-row">
@@ -832,13 +946,22 @@ export function LoomyCard(props: Partial<LoomyCardInjected>): JSX.Element {
               ) : (
                 <div className="dsm-loomy-ledger">
                   {usage.credits.recentRecords.map(rec => (
-                    <div key={rec.ledgerId || `${rec.createdAt}-${rec.modelName}`} className="dsm-loomy-ledger-item">
-                      <span>
+                    <div
+                      key={rec.ledgerId || `${rec.createdAt}-${rec.modelName}`}
+                      className="dsm-loomy-ledger-item"
+                      title={
+                        rec.balanceBefore !== undefined && rec.balanceAfter !== undefined
+                          ? `${rec.balanceBefore} → ${rec.balanceAfter}${rec.dailyCycleDate ? ` · ${rec.dailyCycleDate}` : ''}`
+                          : undefined
+                      }
+                    >
+                      <span className="dsm-loomy-row" style={{ gap: 6 }}>
+                        {rec.direction === 'debit' && renderSourceBadge(rec.consumeSource)}
                         {rec.modelName ? <strong>{rec.modelName}</strong> : null}
                         {rec.modelName ? ' · ' : ''}
                         <span className="dsm-loomy-muted">{rec.description}</span>
                       </span>
-                      <span>
+                      <span style={{ whiteSpace: 'nowrap' }}>
                         <span className={rec.direction === 'credit' ? 'dsm-loomy-badge dsm-loomy-badge-ok' : 'dsm-loomy-badge dsm-loomy-badge-info'}>
                           {rec.direction === 'credit' ? `+${rec.pointsActual}` : `-${rec.pointsActual}`}
                         </span>
@@ -858,15 +981,86 @@ export function LoomyCard(props: Partial<LoomyCardInjected>): JSX.Element {
         <div className="dsm-loomy-section">
           <div className="dsm-loomy-header">
             <strong>{t('accounts.title')} ({usage?.accounts.length ?? 0})</strong>
-            <button
-              type="button"
-              className="dsm-loomy-btn dsm-loomy-btn-xs"
-              disabled={busyAction !== undefined}
-              onClick={() => { void postAction(LOOMY_ACCOUNTS_ACTION_PATH, 'clear-all', { action: 'clear-cooldowns' }) }}
-            >
-              {t('pool.clearCooldowns')}
-            </button>
+            <div className="dsm-loomy-actions">
+              <button
+                type="button"
+                className="dsm-loomy-btn dsm-loomy-btn-xs dsm-loomy-btn-primary"
+                disabled={busyAction !== undefined || enabledAccountCount === 0}
+                onClick={() => { void handleCheckIn({ all: true }) }}
+              >
+                {busyAction === 'checkin-all' ? t('checkin.btn.allRunning') : t('checkin.btn.all')}
+              </button>
+              <button
+                type="button"
+                className="dsm-loomy-btn dsm-loomy-btn-xs"
+                disabled={busyAction !== undefined}
+                onClick={() => { void postAction(LOOMY_ACCOUNTS_ACTION_PATH, 'clear-all', { action: 'clear-cooldowns' }) }}
+              >
+                {t('pool.clearCooldowns')}
+              </button>
+            </div>
           </div>
+
+          {usage?.creditsSummary && usage.creditsSummary.enabledCount > 0 && (
+            <div className="dsm-loomy-pool-summary">
+              {t('credits.poolSummary', {
+                total: usage.creditsSummary.totalAvailable.toLocaleString(),
+                daily: usage.creditsSummary.totalDaily.toLocaleString(),
+                permanent: usage.creditsSummary.totalPermanent.toLocaleString(),
+                checked: usage.creditsSummary.checkedInCount,
+                enabled: usage.creditsSummary.enabledCount,
+              })}
+            </div>
+          )}
+
+          {checkInFeedback && (
+            <div
+              className={`dsm-loomy-checkin-banner${
+                checkInFeedback.failed > 0 && checkInFeedback.succeeded === 0 && checkInFeedback.alreadyCheckedIn === 0
+                  ? ' dsm-loomy-checkin-banner-err'
+                  : checkInFeedback.failed > 0
+                    ? ' dsm-loomy-checkin-banner-warn'
+                    : ''
+              }`}
+            >
+              <div className="dsm-loomy-header">
+                <strong>
+                  {checkInFeedback.mode === 'all'
+                    ? `${t('checkin.summary', {
+                      succeeded: checkInFeedback.succeeded,
+                      already: checkInFeedback.alreadyCheckedIn,
+                      failed: checkInFeedback.failed,
+                    })}${
+                      checkInFeedback.skippedDisabled > 0
+                        ? t('checkin.summarySkipped', { skipped: checkInFeedback.skippedDisabled })
+                        : ''
+                    }`
+                    : t('checkin.singleSuccess', {
+                      label: checkInFeedback.results[0]?.label ?? '',
+                      message: checkInFeedback.results[0]?.message ?? '',
+                    })}
+                </strong>
+                <button
+                  type="button"
+                  className="dsm-loomy-btn dsm-loomy-btn-xs"
+                  onClick={() => setCheckInFeedback(undefined)}
+                >
+                  {t('checkin.dismiss')}
+                </button>
+              </div>
+              {checkInFeedback.mode === 'all' && checkInFeedback.results.some(r => r.status === 'failed') && (
+                <ul className="dsm-loomy-checkin-list">
+                  {checkInFeedback.results
+                    .filter(r => r.status === 'failed')
+                    .map(r => (
+                      <li key={r.accountId}>
+                        <strong>{r.label}</strong>：{r.error ?? r.message}
+                      </li>
+                    ))}
+                </ul>
+              )}
+            </div>
+          )}
 
           {!usage || usage.accounts.length === 0 ? (
             <div className="dsm-loomy-muted">{t('accounts.empty')}</div>
@@ -897,10 +1091,18 @@ export function LoomyCard(props: Partial<LoomyCardInjected>): JSX.Element {
                         </div>
                       </td>
                       <td>
-                        {renderHealthBadge(acc)}
+                        <div className="dsm-loomy-row" style={{ gap: 5 }}>
+                          {renderHealthBadge(acc)}
+                          {renderCheckInBadge(acc)}
+                        </div>
                         {acc.healthMessage && acc.health !== 'ok' && (
                           <div className="dsm-loomy-muted" style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={acc.healthMessage}>
                             {acc.healthMessage}
+                          </div>
+                        )}
+                        {acc.checkIn?.lastError && !acc.checkIn.checkedInToday && (
+                          <div className="dsm-loomy-error" style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={acc.checkIn.lastError}>
+                            {acc.checkIn.lastError}
                           </div>
                         )}
                       </td>
@@ -909,8 +1111,16 @@ export function LoomyCard(props: Partial<LoomyCardInjected>): JSX.Element {
                           <div>
                             <strong>{acc.credits.availableBalance.toLocaleString()}</strong>
                             <span className="dsm-loomy-muted">
-                              {' '}({acc.credits.dailyBalance} / {acc.credits.balance})
+                              {' '}({t('credits.source.daily')} {acc.credits.dailyBalance.toLocaleString()} / {t('credits.source.permanent')} {acc.credits.balance.toLocaleString()})
                             </span>
+                            {acc.credits.dailyQuota !== undefined && (
+                              <div className="dsm-loomy-muted" style={{ fontSize: 11 }}>
+                                {t('credits.dailyMeta', {
+                                  consumed: (acc.credits.dailyConsumed ?? Math.max(0, acc.credits.dailyQuota - acc.credits.dailyBalance)).toLocaleString(),
+                                  quota: acc.credits.dailyQuota.toLocaleString(),
+                                })}
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <span className="dsm-loomy-muted">{acc.creditsError ?? '—'}</span>
@@ -918,6 +1128,20 @@ export function LoomyCard(props: Partial<LoomyCardInjected>): JSX.Element {
                       </td>
                       <td>
                         <div className="dsm-loomy-actions">
+                          {acc.enabled && (
+                            <button
+                              type="button"
+                              className={`dsm-loomy-btn dsm-loomy-btn-xs${acc.checkIn?.checkedInToday ? '' : ' dsm-loomy-btn-primary'}`}
+                              disabled={busyAction !== undefined || acc.checkIn?.checkedInToday === true}
+                              onClick={() => { void handleCheckIn({ accountId: acc.id }) }}
+                            >
+                              {busyAction === `checkin-${acc.id}`
+                                ? t('checkin.btn.running')
+                                : acc.checkIn?.checkedInToday
+                                  ? t('checkin.btn.done')
+                                  : t('checkin.btn.one')}
+                            </button>
+                          )}
                           {!acc.active && acc.enabled && (
                             <button
                               type="button"

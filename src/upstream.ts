@@ -124,6 +124,21 @@ async function fetchJson(
   return requestJson('GET', url, token, undefined, signal)
 }
 
+export interface LoomyFirstLoginCheckInData {
+  alreadyProcessed: boolean
+  currentBalance?: number
+  permanentBalance?: number
+  dailyBalance?: number
+  dailyQuota?: number
+  dailyConsumed?: number
+  dailyCycleDate?: string
+  registerReward: number
+  inviteeReward: number
+  inviterReward: number
+  explicitRewardPoints: number
+  desc: string
+}
+
 export class LoomyUpstreamClient {
   async fetchModels(
     baseUrl: string,
@@ -156,9 +171,19 @@ export class LoomyUpstreamClient {
       signal,
     )
     const payload = (recordsEnvelope.data ?? {}) as Record<string, unknown>
-    const balance = Number(payload.balance ?? 0)
-    const dailyBalance = Number(payload.dailyBalance ?? 0)
-    const availableBalance = Number(payload.availableBalance ?? (balance + dailyBalance))
+    const rawBalance = Number(payload.balance ?? 0)
+    const rawDaily = Number(payload.dailyBalance ?? 0)
+    const balance = Number.isFinite(rawBalance) ? rawBalance : 0
+    const dailyBalance = Number.isFinite(rawDaily) ? rawDaily : 0
+    const rawAvailable = payload.availableBalance === undefined || payload.availableBalance === null
+      ? balance + dailyBalance
+      : Number(payload.availableBalance)
+    const availableBalance = Number.isFinite(rawAvailable) ? rawAvailable : balance + dailyBalance
+    const rawDailyQuota = Number(payload.dailyQuota)
+    const rawDailyConsumed = Number(payload.dailyConsumed)
+    const dailyCycleDate = typeof payload.dailyCycleDate === 'string' && payload.dailyCycleDate.trim() !== ''
+      ? payload.dailyCycleDate.trim()
+      : undefined
     const totalRecords = Number(payload.total ?? 0)
     const rawList = Array.isArray(payload.list) ? payload.list : []
 
@@ -166,6 +191,11 @@ export class LoomyUpstreamClient {
     for (const item of rawList) {
       if (item === null || typeof item !== 'object') continue
       const row = item as Record<string, unknown>
+      const balBefore = row.balanceBefore !== undefined && row.balanceBefore !== null ? Number(row.balanceBefore) : Number.NaN
+      const balAfter = row.balanceAfter !== undefined && row.balanceAfter !== null ? Number(row.balanceAfter) : Number.NaN
+      const rowCycle = typeof row.dailyCycleDate === 'string' && row.dailyCycleDate.trim() !== ''
+        ? row.dailyCycleDate.trim()
+        : undefined
       recentRecords.push({
         ledgerId: String(row.ledgerId ?? ''),
         ...(typeof row.modelName === 'string' && row.modelName !== '' ? { modelName: row.modelName } : {}),
@@ -173,7 +203,10 @@ export class LoomyUpstreamClient {
         description: String(row.description ?? ''),
         createdAt: Number(row.createdAt ?? 0),
         pointsActual: Number(row.pointsActual ?? 0),
-        ...(typeof row.consumeSource === 'string' ? { consumeSource: row.consumeSource } : {}),
+        ...(typeof row.consumeSource === 'string' && row.consumeSource !== '' ? { consumeSource: row.consumeSource } : {}),
+        ...(Number.isFinite(balBefore) ? { balanceBefore: balBefore } : {}),
+        ...(Number.isFinite(balAfter) ? { balanceAfter: balAfter } : {}),
+        ...(rowCycle !== undefined ? { dailyCycleDate: rowCycle } : {}),
       })
     }
 
@@ -211,9 +244,13 @@ export class LoomyUpstreamClient {
 
     return {
       credits: {
-        balance: Number.isFinite(balance) ? balance : 0,
-        dailyBalance: Number.isFinite(dailyBalance) ? dailyBalance : 0,
-        availableBalance: Number.isFinite(availableBalance) ? availableBalance : 0,
+        balance,
+        dailyBalance,
+        availableBalance,
+        ...(Number.isFinite(rawDailyQuota) ? { dailyQuota: rawDailyQuota } : {}),
+        ...(Number.isFinite(rawDailyConsumed) ? { dailyConsumed: rawDailyConsumed } : {}),
+        ...(dailyCycleDate !== undefined ? { dailyCycleDate } : {}),
+        syncedAt: Date.now(),
         totalRecords: Number.isFinite(totalRecords) ? totalRecords : 0,
         recentRecords,
         ...(teamBalance !== undefined ? { teamBalance } : {}),
@@ -250,6 +287,61 @@ export class LoomyUpstreamClient {
     }
   }
 
+  /**
+   * Perform daily check-in via Loomy's idempotent `POST /api/v1/points/first-login` endpoint.
+   *
+   * Verified live response shape (`code: "000000"`):
+   *   `data: { alreadyProcessed, currentBalance, permanentBalance, dailyBalance,
+   *            dailyQuota, dailyConsumed, dailyCycleDate, registerReward,
+   *            inviteeReward, inviterReward }`
+   */
+  async checkIn(
+    baseUrl: string,
+    token: string,
+    signal?: AbortSignal,
+  ): Promise<LoomyFirstLoginCheckInData> {
+    const origin = apiOriginOf(baseUrl)
+    const env = await requestJson('POST', `${origin}/api/v1/points/first-login`, token, {}, signal)
+    const data = (env.data ?? {}) as Record<string, unknown>
+
+    const numOpt = (v: unknown): number | undefined => {
+      if (v === undefined || v === null || v === '') return undefined
+      const n = Number(v)
+      return Number.isFinite(n) ? n : undefined
+    }
+
+    const currentBalance = numOpt(data.currentBalance)
+    const permanentBalance = numOpt(data.permanentBalance)
+    const dailyBalance = numOpt(data.dailyBalance)
+    const dailyQuota = numOpt(data.dailyQuota)
+    const dailyConsumed = numOpt(data.dailyConsumed)
+    const dailyCycleDate = typeof data.dailyCycleDate === 'string' && data.dailyCycleDate.trim() !== ''
+      ? data.dailyCycleDate.trim()
+      : undefined
+    const registerReward = numOpt(data.registerReward) ?? 0
+    const inviteeReward = numOpt(data.inviteeReward) ?? 0
+    const inviterReward = numOpt(data.inviterReward) ?? 0
+    const rewardPoints = numOpt(data.rewardPoints ?? data.points) ?? 0
+    const explicitRewardPoints = registerReward + inviteeReward + inviterReward + rewardPoints
+    const alreadyProcessed = data.alreadyProcessed === true
+    const desc = typeof env.desc === 'string' && env.desc.trim() !== '' ? env.desc.trim() : '成功'
+
+    return {
+      alreadyProcessed,
+      ...(currentBalance !== undefined ? { currentBalance } : {}),
+      ...(permanentBalance !== undefined ? { permanentBalance } : {}),
+      ...(dailyBalance !== undefined ? { dailyBalance } : {}),
+      ...(dailyQuota !== undefined ? { dailyQuota } : {}),
+      ...(dailyConsumed !== undefined ? { dailyConsumed } : {}),
+      ...(dailyCycleDate !== undefined ? { dailyCycleDate } : {}),
+      registerReward,
+      inviteeReward,
+      inviterReward,
+      explicitRewardPoints,
+      desc,
+    }
+  }
+
   async claimDailyRewards(
     baseUrl: string,
     token: string,
@@ -260,22 +352,37 @@ export class LoomyUpstreamClient {
 
     // 1. Trigger daily first-login check safely (idempotent server-side)
     try {
-      const flEnv = await requestJson('POST', `${origin}/api/v1/points/first-login`, token, {}, signal)
-      const flData = (flEnv.data ?? {}) as Record<string, unknown>
-      const pts = Number(flData.rewardPoints ?? flData.points ?? 0)
-      if (Number.isFinite(pts) && pts > 0) {
-        notes.push(`每日登录 +${pts}`)
+      const fl = await this.checkIn(baseUrl, token, signal)
+      if (fl.explicitRewardPoints > 0) {
+        notes.push(`每日登录 +${fl.explicitRewardPoints}`)
+      } else if (!fl.alreadyProcessed && fl.dailyQuota !== undefined && fl.dailyQuota > 0) {
+        notes.push(`每日额度已刷新 (${fl.dailyQuota})`)
       }
     } catch {
       // Optional; ignore if already granted today
     }
 
-    // 2. Inspect pet-work snapshot and claim highest un-granted tier if reached
+    // 2. Inspect pet-work snapshot (matches live schema: config.version, config.tiers, status.rewardedTierIds)
     const petEnv = await fetchJson(`${origin}/api/v1/pet-work`, token, signal)
     const petData = (petEnv.data ?? {}) as Record<string, unknown>
+    const configObj = (petData.config ?? {}) as Record<string, unknown>
+    const statusObj = (petData.status ?? {}) as Record<string, unknown>
     const businessDate = typeof petData.businessDate === 'string' ? petData.businessDate.trim() : ''
-    const configVersion = typeof petData.configVersion === 'string' ? petData.configVersion.trim() : ''
-    const tiers = Array.isArray(petData.tiers) ? petData.tiers : []
+    const configVersion = typeof configObj.version === 'string'
+      ? configObj.version.trim()
+      : typeof petData.configVersion === 'string'
+        ? petData.configVersion.trim()
+        : ''
+    const tiers = Array.isArray(configObj.tiers)
+      ? configObj.tiers
+      : Array.isArray(petData.tiers)
+        ? petData.tiers
+        : []
+    const rewardedIds = new Set(
+      Array.isArray(statusObj.rewardedTierIds)
+        ? statusObj.rewardedTierIds.map(v => String(v))
+        : [],
+    )
 
     let highestUnclaimedTierId = ''
     for (const t of tiers) {
@@ -283,7 +390,7 @@ export class LoomyUpstreamClient {
       const row = t as Record<string, unknown>
       const id = typeof row.tierId === 'string' ? row.tierId.trim() : typeof row.id === 'string' ? row.id.trim() : ''
       const reached = row.reached === true || row.eligible === true || row.status === 'REACHED'
-      const granted = row.granted === true || row.claimed === true || row.status === 'GRANTED'
+      const granted = row.granted === true || row.claimed === true || row.status === 'GRANTED' || rewardedIds.has(id)
       if (id !== '' && reached && !granted) {
         highestUnclaimedTierId = id
       }
@@ -298,7 +405,7 @@ export class LoomyUpstreamClient {
         signal,
       )
       const rData = (rewardEnv.data ?? {}) as Record<string, unknown>
-      const rPts = Number(rData.rewardPoints ?? rData.points ?? 0)
+      const rPts = Number(rData.grantedPoints ?? rData.rewardPoints ?? rData.points ?? 0)
       notes.push(Number.isFinite(rPts) && rPts > 0 ? `打工奖励 +${rPts}` : `已领取档位 ${highestUnclaimedTierId}`)
     } else if (notes.length === 0) {
       notes.push('今日已检查，暂无待领奖励')
