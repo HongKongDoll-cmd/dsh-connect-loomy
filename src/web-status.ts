@@ -503,7 +503,11 @@ export function registerLoomyStatusRoutes(ctx: Context, deps: LoomyStatusRouteDe
           sendJson(res, 200, await buildUsage())
           return
         }
-        const rawToken = typeof body.token === 'string' ? body.token.trim() : ''
+        const rawToken = typeof body.token === 'string' && body.token.trim() !== ''
+          ? body.token.trim()
+          : typeof body.session === 'string'
+            ? body.session.trim()
+            : ''
         if (rawToken === '') {
           sendJson(res, 400, { error: '请输入有效的 Loomy Session Token' })
           return

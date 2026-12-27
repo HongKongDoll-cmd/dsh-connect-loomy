@@ -478,7 +478,7 @@ export function LoomyCard(props: Partial<LoomyCardInjected>): JSX.Element {
   const handleSaveToken = async (): Promise<void> => {
     const trimmed = tokenInput.trim()
     if (trimmed === '') return
-    const ok = await postAction(LOOMY_AUTH_TOKEN_PATH, 'save-token', { session: trimmed })
+    const ok = await postAction(LOOMY_AUTH_TOKEN_PATH, 'save-token', { token: trimmed })
     if (ok && mountedRef.current) setTokenInput('')
   }
 

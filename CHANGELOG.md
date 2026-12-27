@@ -2,6 +2,13 @@
 
 All notable changes to `dsh-connect-loomy` will be documented in this file.
 
+## [0.3.1] - 2026-12-27
+
+### Fixed
+- Fixed manual token submission payload mismatch: `LoomyCard` now sends `{ token }` (instead of `{ session }`) to `POST /plugins/dsh-connect-loomy/auth/token`, matching the backend handler.
+- Added backward-compatible fallback on `POST /plugins/dsh-connect-loomy/auth/token` to accept legacy `{ session }` payloads from cached client bundles.
+- Added regression test coverage for `{ token }`, legacy `{ session }`, and empty (`400`) payloads in `tests/checkin.spec.ts`.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added

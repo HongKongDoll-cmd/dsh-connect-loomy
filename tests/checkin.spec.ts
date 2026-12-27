@@ -8,6 +8,7 @@ import { LoomyAccountPool } from '../src/account-pool.ts'
 import { LoomyCredentialStore } from '../src/auth.ts'
 import { isValidCycleDate, LoomyCheckInStore, shanghaiDateKey } from '../src/checkin.ts'
 import {
+  LOOMY_AUTH_TOKEN_PATH,
   LOOMY_CHECK_IN_PATH,
   LOOMY_USAGE_PATH,
   type LoomyCheckInResponse,
@@ -383,5 +384,85 @@ describe('check-in HTTP route (single & batch)', () => {
       enabledCount: 3,
       loadedCount: 2,
     })
+  })
+})
+
+describe('auth/token HTTP route payload compatibility', () => {
+  it('accepts { token } (and legacy { session }) and rejects empty payloads with 400', async () => {
+    const dir = makeTempDir()
+    const store = new LoomyCredentialStore({
+      vaultFilePath: path.join(dir, 'accounts.json'),
+      desktopDirs: [path.join(dir, 'empty')],
+      env: {},
+    })
+    const pool = new LoomyAccountPool()
+    const fakeClient = {
+      fetchModels: vi.fn(async () => []),
+      fetchCredits: vi.fn(async () => ({
+        credits: { balance: 100, dailyBalance: 200, availableBalance: 300, totalRecords: 0, recentRecords: [] },
+      })),
+      checkIn: vi.fn(async () => ({
+        alreadyProcessed: true,
+        currentBalance: 300,
+        permanentBalance: 100,
+        dailyBalance: 200,
+        dailyQuota: 200,
+        dailyConsumed: 0,
+        dailyCycleDate: shanghaiDateKey(),
+        registerReward: 0,
+        inviteeReward: 0,
+        inviterReward: 0,
+        explicitRewardPoints: 0,
+        desc: '成功',
+      })),
+    } as unknown as LoomyUpstreamClient
+
+    const routes = new Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>()
+    const fakeCtx = {
+      webServer: {
+        register(spec: { path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }) {
+          routes.set(spec.path, spec.handler)
+          return () => { routes.delete(spec.path) }
+        },
+      },
+    }
+
+    registerLoomyStatusRoutes(fakeCtx as never, {
+      store,
+      pool,
+      client: fakeClient,
+      checkInDelayMs: 0,
+      enabled: () => true,
+      baseUrl: () => 'https://loomyad.xunfei.cn/api/v1',
+      rosterModels: () => [],
+      enabledModelIds: () => [],
+      imageModelIds: () => [],
+      defaultThinkingEfforts: () => ({}),
+      contextBudgets: () => ({}),
+      showCreditsInMainUi: () => true,
+      sidebarPanelEnabled: () => false,
+      autoSwitchAccount: () => true,
+      dropAllThinking: () => false,
+      pollIntervalMs: () => 300_000,
+      lastPointsConsumed: () => undefined,
+      lastSwitchEvent: () => undefined,
+      sdkInfo: () => ({ loopbackBaseUrl: 'http://127.0.0.1:1/v1', providerId: 'loomy', enabledModels: [] }),
+      catalogMeta: () => ({}),
+      refreshCatalog: async () => [],
+      probeModel: async () => ({ modelId: 'x', ok: true, latencyMs: 1, at: 1 }),
+      saveSettings: async () => {},
+    })
+
+    const handler = routes.get(LOOMY_AUTH_TOKEN_PATH)!
+    const emptyRes = await invokeRoute(handler, 'POST', LOOMY_AUTH_TOKEN_PATH, {})
+    expect(emptyRes.status).toBe(400)
+
+    const tokenRes = await invokeRoute(handler, 'POST', LOOMY_AUTH_TOKEN_PATH, { token: 'manual-token-11111111' })
+    expect(tokenRes.status).toBe(200)
+    expect(store.listAccounts({ rescanDesktop: false }).accounts.some(a => a.session === 'manual-token-11111111')).toBe(true)
+
+    const legacyRes = await invokeRoute(handler, 'POST', LOOMY_AUTH_TOKEN_PATH, { session: 'manual-token-22222222' })
+    expect(legacyRes.status).toBe(200)
+    expect(store.listAccounts({ rescanDesktop: false }).accounts.some(a => a.session === 'manual-token-22222222')).toBe(true)
   })
 })
