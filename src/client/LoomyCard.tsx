@@ -514,13 +514,31 @@ export function LoomyCard(props: Partial<LoomyCardInjected>): JSX.Element {
   const renderCheckInBadge = (acc: LoomyWebAccount): JSX.Element | null => {
     if (!acc.enabled) return null
     const ci = acc.checkIn
-    if (ci?.checkedInToday) {
+    if (ci?.checkedInToday || ci?.activityStatus === 'claimed') {
       return (
         <span
           className="dsm-loomy-badge dsm-loomy-badge-ok"
           title={ci.lastMessage ?? (ci.cycleDate ? t('credits.cycleDate', { date: ci.cycleDate }) : undefined)}
         >
           {t('checkin.status.done')}
+        </span>
+      )
+    }
+    if (ci?.verificationRequired) {
+      return (
+        <span className="dsm-loomy-badge dsm-loomy-badge-warn" title={ci.lastError}>
+          {t('checkin.status.verify')}
+        </span>
+      )
+    }
+    if (ci?.activityStatus === 'inactive') {
+      return <span className="dsm-loomy-badge dsm-loomy-badge-muted">{t('checkin.status.inactive')}</span>
+    }
+    if (ci?.activityStatus === 'available') {
+      return (
+        <span className="dsm-loomy-badge dsm-loomy-badge-info">
+          {t('checkin.status.available')}
+          {ci.activityAmount !== undefined && ci.activityAmount > 0 ? ` +${ci.activityAmount.toLocaleString()}` : ''}
         </span>
       )
     }
@@ -533,6 +551,22 @@ export function LoomyCard(props: Partial<LoomyCardInjected>): JSX.Element {
     }
     return <span className="dsm-loomy-badge dsm-loomy-badge-muted">{t('checkin.status.pending')}</span>
   }
+
+  const checkInButtonLabel = (acc: LoomyWebAccount): string => {
+    if (busyAction === `checkin-${acc.id}`) return t('checkin.btn.running')
+    if (acc.checkIn?.checkedInToday || acc.checkIn?.activityStatus === 'claimed') return t('checkin.btn.done')
+    if (acc.checkIn?.activityStatus === 'inactive') return t('checkin.btn.inactive')
+    if (acc.checkIn?.activityStatus === 'available' && acc.checkIn.activityAmount !== undefined && acc.checkIn.activityAmount > 0) {
+      return `${t('checkin.btn.one')} +${acc.checkIn.activityAmount.toLocaleString()}`
+    }
+    return t('checkin.btn.one')
+  }
+
+  const isCheckInDisabled = (acc: LoomyWebAccount): boolean =>
+    busyAction !== undefined
+    || acc.checkIn?.checkedInToday === true
+    || acc.checkIn?.activityStatus === 'claimed'
+    || acc.checkIn?.activityStatus === 'inactive'
 
   const renderSourceBadge = (consumeSource: string | undefined): JSX.Element | null => {
     if (consumeSource === 'daily') {
@@ -865,24 +899,30 @@ export function LoomyCard(props: Partial<LoomyCardInjected>): JSX.Element {
                   <span className="dsm-loomy-badge dsm-loomy-badge-info">内部账号</span>
                 )}
                 {usage.account && renderCheckInBadge(usage.account)}
+                {usage.credits.source && (
+                  <span className={`dsm-loomy-badge ${usage.credits.source === 'workspace' ? 'dsm-loomy-badge-ok' : 'dsm-loomy-badge-muted'}`}>
+                    {t(`checkin.source.${usage.credits.source}` as LoomySettingsKey)}
+                  </span>
+                )}
                 {usage.credits.dailyCycleDate && (
                   <span className="dsm-loomy-muted">
                     {t('credits.cycleDate', { date: usage.credits.dailyCycleDate })}
+                  </span>
+                )}
+                {usage.account?.checkIn?.resetsAt && (
+                  <span className="dsm-loomy-muted">
+                    {t('checkin.resetsAt', { time: formatClock(Date.parse(usage.account.checkIn.resetsAt)) })}
                   </span>
                 )}
               </div>
               {usage.account && usage.account.enabled && (
                 <button
                   type="button"
-                  className={`dsm-loomy-btn dsm-loomy-btn-xs${usage.account.checkIn?.checkedInToday ? '' : ' dsm-loomy-btn-primary'}`}
-                  disabled={busyAction !== undefined || usage.account.checkIn?.checkedInToday === true}
+                  className={`dsm-loomy-btn dsm-loomy-btn-xs${usage.account.checkIn?.checkedInToday || usage.account.checkIn?.activityStatus === 'inactive' ? '' : ' dsm-loomy-btn-primary'}`}
+                  disabled={isCheckInDisabled(usage.account)}
                   onClick={() => { if (usage.account) void handleCheckIn({ accountId: usage.account.id }) }}
                 >
-                  {busyAction === `checkin-${usage.account.id}`
-                    ? t('checkin.btn.running')
-                    : usage.account.checkIn?.checkedInToday
-                      ? t('checkin.btn.done')
-                      : t('checkin.btn.one')}
+                  {checkInButtonLabel(usage.account)}
                 </button>
               )}
             </div>
@@ -1131,15 +1171,11 @@ export function LoomyCard(props: Partial<LoomyCardInjected>): JSX.Element {
                           {acc.enabled && (
                             <button
                               type="button"
-                              className={`dsm-loomy-btn dsm-loomy-btn-xs${acc.checkIn?.checkedInToday ? '' : ' dsm-loomy-btn-primary'}`}
-                              disabled={busyAction !== undefined || acc.checkIn?.checkedInToday === true}
+                              className={`dsm-loomy-btn dsm-loomy-btn-xs${acc.checkIn?.checkedInToday || acc.checkIn?.activityStatus === 'inactive' ? '' : ' dsm-loomy-btn-primary'}`}
+                              disabled={isCheckInDisabled(acc)}
                               onClick={() => { void handleCheckIn({ accountId: acc.id }) }}
                             >
-                              {busyAction === `checkin-${acc.id}`
-                                ? t('checkin.btn.running')
-                                : acc.checkIn?.checkedInToday
-                                  ? t('checkin.btn.done')
-                                  : t('checkin.btn.one')}
+                              {checkInButtonLabel(acc)}
                             </button>
                           )}
                           {!acc.active && acc.enabled && (

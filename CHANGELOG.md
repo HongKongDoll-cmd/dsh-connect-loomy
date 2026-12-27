@@ -2,6 +2,20 @@
 
 All notable changes to `dsh-connect-loomy` will be documented in this file.
 
+## [0.4.0] - 2026-12-27
+
+### Added
+- **Loomy 2.0 official Workspace points & daily check-in sync**:
+  - Integrated `GET https://loomy.xunfei.cn/api/workspace/auth/points-summary` (`X-Loomy-Client: loomy-desktop/2.0.0`, `token` header) to sync authoritative real-time `permanent`, `daily`, and `dailyCheckIn` activity snapshots (`status: 'available' | 'claimed' | 'inactive'`, `amount`, `businessDate`, `resetsAt`) without opening the Loomy desktop client.
+  - Integrated `POST https://loomy.xunfei.cn/api/workspace/points/daily-check-in` (`{ businessDate }`) as the primary daily check-in endpoint, with post-claim summary re-read and legacy `POST /api/v1/points/first-login` fallback only when Workspace returns no activity snapshot.
+  - Added server `resetsAt` timestamp rollover support to `LoomyCheckInStore`, persisting `activityStatus`, `activityAmount`, `resetsAt`, and `verificationRequired`.
+  - Updated Settings card & composer popover UI to show live activity source badge (`官方实时` / `旧版接口`), official reset time, actionable reward button (`签到 +2,000`), `暂无活动` disabled state, and `需安全验证` warning badge.
+  - Added unit tests covering Workspace-over-legacy override, `available → claimed` claim flow, `inactive` skipping, `FREE_REWARD_VERIFICATION_REQUIRED` handling, and `resetsAt` auto-reset.
+
+### Fixed
+- Fixed stale daily quota display (e.g. legacy v1 returning `dailyBalance: 5000` while official Loomy 2.0 activity is `2000`): `fetchCredits()` now queries Workspace summary and legacy ledger in parallel and always prefers live Workspace balances.
+- Handled `FREE_REWARD_VERIFICATION_REQUIRED` cleanly without attempting to solve or bypass CAPTCHA verification.
+
 ## [0.3.1] - 2026-12-27
 
 ### Fixed

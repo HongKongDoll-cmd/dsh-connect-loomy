@@ -83,6 +83,18 @@ describe('LoomyCheckInStore', () => {
     expect(nextDay.dailyQuota).toBeUndefined()
     expect(nextDay.lastError).toBeUndefined()
 
+    // Official resetsAt timestamp also triggers immediate reset
+    store2.recordSuccess('uid:reset', {
+      cycleDate: '2026-12-27',
+      alreadyCheckedIn: true,
+      activityStatus: 'claimed',
+      activityAmount: 2000,
+      resetsAt: '2026-12-27T16:00:00.000Z',
+      lastMessage: '今日已签到',
+    }, Date.parse('2026-12-27T08:00:00Z'))
+    expect(store2.isCheckedInToday('uid:reset', Date.parse('2026-12-27T15:59:59Z'), '2026-12-27')).toBe(true)
+    expect(store2.isCheckedInToday('uid:reset', Date.parse('2026-12-27T16:00:00Z'), '2026-12-27')).toBe(false)
+
     // Server cycleDate overrides local date when valid
     expect(store2.isCheckedInToday('uid:a', Date.parse('2026-12-28T00:00:00Z'), '2026-12-27')).toBe(true)
 
@@ -154,24 +166,150 @@ describe('LoomyUpstreamClient credits & checkIn', () => {
     })
   })
 
-  it('parses first-login check-in payload and surfaces 100002 auth error', async () => {
+  it('prefers live Workspace points-summary over stale legacy v1 dailyBalance', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes('/api/workspace/auth/points-summary')) {
+        return new Response(JSON.stringify({
+          success: true,
+          data: {
+            permanent: 7815,
+            daily: 2000,
+            dailyCheckIn: {
+              status: 'claimed',
+              amount: 2000,
+              businessDate: '2026-12-27',
+              resetsAt: '2026-12-27T16:00:00.000Z',
+            },
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/api/v1/points/records')) {
+        return new Response(JSON.stringify({
+          code: '000000',
+          desc: '成功',
+          data: {
+            balance: 7815,
+            dailyBalance: 5000,
+            availableBalance: 12815,
+            total: 1,
+            list: [],
+          },
+        }), { status: 200 })
+      }
+      return new Response(JSON.stringify({
+        code: '000000',
+        data: { isInternal: false, currentTeamId: '', teams: [] },
+      }), { status: 200 })
+    })
+
+    const client = new LoomyUpstreamClient()
+    const { credits } = await client.fetchCredits('https://loomyad.xunfei.cn/api/v1', 'tok-ws')
+    expect(credits.source).toBe('workspace')
+    expect(credits.balance).toBe(7815)
+    expect(credits.dailyBalance).toBe(2000)
+    expect(credits.availableBalance).toBe(9815)
+    expect(credits.dailyQuota).toBe(2000)
+    expect(credits.dailyCheckIn).toEqual({
+      status: 'claimed',
+      amount: 2000,
+      businessDate: '2026-12-27',
+      resetsAt: '2026-12-27T16:00:00.000Z',
+    })
+  })
+
+  it('claims available Workspace daily check-in, handles inactive, and surfaces captcha verification error', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch')
+    // 1. Summary -> available, POST -> claimed, re-read -> claimed with 2000 daily
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        success: true,
+        data: {
+          permanent: 5000,
+          daily: 0,
+          dailyCheckIn: { status: 'available', amount: 2000, businessDate: '2026-12-27', resetsAt: '2026-12-27T16:00:00.000Z' },
+        },
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        success: true,
+        data: {
+          dailyCheckIn: { status: 'claimed', amount: 2000, businessDate: '2026-12-27', resetsAt: '2026-12-27T16:00:00.000Z' },
+        },
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        success: true,
+        data: {
+          permanent: 5000,
+          daily: 2000,
+          dailyCheckIn: { status: 'claimed', amount: 2000, businessDate: '2026-12-27', resetsAt: '2026-12-27T16:00:00.000Z' },
+        },
+      }), { status: 200 }))
+
+    const client = new LoomyUpstreamClient()
+    const claimed = await client.checkIn('https://loomyad.xunfei.cn/api/v1', 'tok-ws')
+    expect(claimed).toMatchObject({
+      source: 'workspace',
+      alreadyProcessed: false,
+      activityStatus: 'claimed',
+      explicitRewardPoints: 2000,
+      dailyBalance: 2000,
+      permanentBalance: 5000,
+      currentBalance: 7000,
+      dailyCycleDate: '2026-12-27',
+    })
+
+    // 2. Inactive event -> skips claim POST
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
-      code: '000000',
-      desc: '成功',
+      success: true,
       data: {
-        alreadyProcessed: true,
-        currentBalance: 17995,
-        permanentBalance: 15995,
-        dailyBalance: 2000,
-        dailyQuota: 2000,
-        dailyConsumed: 0,
-        dailyCycleDate: '2026-12-27',
-        registerReward: 0,
-        inviteeReward: 0,
-        inviterReward: 0,
+        permanent: 5000,
+        daily: 0,
+        dailyCheckIn: { status: 'inactive', amount: 0, businessDate: '2026-12-27', resetsAt: '2026-12-27T16:00:00.000Z' },
       },
     }), { status: 200 }))
+    const inactive = await client.checkIn('https://loomyad.xunfei.cn/api/v1', 'tok-ws')
+    expect(inactive.activityStatus).toBe('inactive')
+    expect(inactive.alreadyProcessed).toBe(true)
+
+    // 3. Captcha / verification required -> throws explicit code without bypass
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        success: true,
+        data: {
+          permanent: 5000,
+          daily: 0,
+          dailyCheckIn: { status: 'available', amount: 2000, businessDate: '2026-12-27', resetsAt: '2026-12-27T16:00:00.000Z' },
+        },
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        success: false,
+        code: 'FREE_REWARD_VERIFICATION_REQUIRED',
+        error: '需要安全验证',
+      }), { status: 409 }))
+    await expect(client.checkIn('https://loomyad.xunfei.cn/api/v1', 'tok-ws'))
+      .rejects.toMatchObject({ code: 'FREE_REWARD_VERIFICATION_REQUIRED' })
+  })
+
+  it('parses first-login check-in payload and surfaces 100002 auth error', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({ success: true, data: {} }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        code: '000000',
+        desc: '成功',
+        data: {
+          alreadyProcessed: true,
+          currentBalance: 17995,
+          permanentBalance: 15995,
+          dailyBalance: 2000,
+          dailyQuota: 2000,
+          dailyConsumed: 0,
+          dailyCycleDate: '2026-12-27',
+          registerReward: 0,
+          inviteeReward: 0,
+          inviterReward: 0,
+        },
+      }), { status: 200 }))
 
     const client = new LoomyUpstreamClient()
     const ok = await client.checkIn('https://loomyad.xunfei.cn/api/v1', 'tok-ok')
@@ -186,10 +324,12 @@ describe('LoomyUpstreamClient credits & checkIn', () => {
       explicitRewardPoints: 0,
     })
 
-    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
-      code: '100002',
-      desc: '登录已失效',
-    }), { status: 200 }))
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({ success: true, data: {} }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        code: '100002',
+        desc: '登录已失效',
+      }), { status: 200 }))
     await expect(client.checkIn('https://loomyad.xunfei.cn/api/v1', 'tok-bad'))
       .rejects.toMatchObject({ code: '100002', isAuthError: true })
   })

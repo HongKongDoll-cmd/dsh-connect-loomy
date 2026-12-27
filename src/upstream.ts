@@ -13,8 +13,13 @@
  * @module dsh-connect-loomy/upstream
  */
 
-import { LOOMY_DEFAULT_BASE_URL } from './status-paths.ts'
-import type { LoomyPointsRecord, LoomyWebCredits } from './status-paths.ts'
+import { LOOMY_DEFAULT_BASE_URL, LOOMY_DEFAULT_WORKSPACE_BASE_URL } from './status-paths.ts'
+import type {
+  LoomyDailyCheckInActivityStatus,
+  LoomyDailyCheckInSnapshot,
+  LoomyPointsRecord,
+  LoomyWebCredits,
+} from './status-paths.ts'
 import { normalizeLoomyCatalog } from './catalog.ts'
 import type { LoomyModelInfo } from './catalog.ts'
 
@@ -124,8 +129,21 @@ async function fetchJson(
   return requestJson('GET', url, token, undefined, signal)
 }
 
+const LOOMY_DESKTOP_CLIENT_HEADER = 'loomy-desktop/2.0.0'
+
+export interface LoomyWorkspacePointsSummary {
+  permanent: number
+  daily: number
+  available: number
+  dailyCheckIn?: LoomyDailyCheckInSnapshot
+}
+
 export interface LoomyFirstLoginCheckInData {
+  source?: 'workspace' | 'legacy'
   alreadyProcessed: boolean
+  activityStatus?: LoomyDailyCheckInActivityStatus
+  activityAmount?: number
+  resetsAt?: string
   currentBalance?: number
   permanentBalance?: number
   dailyBalance?: number
@@ -137,6 +155,98 @@ export interface LoomyFirstLoginCheckInData {
   inviterReward: number
   explicitRewardPoints: number
   desc: string
+}
+
+function normalizeWorkspaceBaseUrl(raw: string | undefined): string {
+  const trimmed = (raw ?? '').trim().replace(/\/+$/, '')
+  if (trimmed === '') return LOOMY_DEFAULT_WORKSPACE_BASE_URL
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return LOOMY_DEFAULT_WORKSPACE_BASE_URL
+    }
+    return parsed.origin
+  } catch {
+    return LOOMY_DEFAULT_WORKSPACE_BASE_URL
+  }
+}
+
+function parseDailyCheckInSnapshot(value: unknown): LoomyDailyCheckInSnapshot | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const row = value as Record<string, unknown>
+  const status = row.status
+  if (status !== 'available' && status !== 'claimed' && status !== 'inactive') return undefined
+  const amount = Number(row.amount)
+  if (!Number.isFinite(amount) || amount < 0) return undefined
+  const businessDate = typeof row.businessDate === 'string' ? row.businessDate.trim() : ''
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) return undefined
+  const resetsAt = typeof row.resetsAt === 'string' ? row.resetsAt.trim() : ''
+  if (resetsAt === '' || !Number.isFinite(Date.parse(resetsAt))) return undefined
+  return { status, amount, businessDate, resetsAt }
+}
+
+async function requestWorkspaceJson(
+  method: 'GET' | 'POST',
+  workspaceBaseUrl: string,
+  routePath: string,
+  token: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  const origin = normalizeWorkspaceBaseUrl(workspaceBaseUrl)
+  const timeout = AbortSignal.timeout(12_000)
+  const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'X-Loomy-Client': LOOMY_DESKTOP_CLIENT_HEADER,
+    token,
+  }
+  let encodedBody: string | undefined
+  if (method === 'POST') {
+    headers['Content-Type'] = 'application/json'
+    headers.Origin = origin
+    encodedBody = JSON.stringify(body ?? {})
+  }
+  const res = await fetch(`${origin}/api/workspace/${routePath}`, {
+    method,
+    headers,
+    ...(encodedBody !== undefined ? { body: encodedBody } : {}),
+    redirect: 'error',
+    signal: combinedSignal,
+  })
+  const text = await res.text()
+  let parsed: unknown = null
+  if (text !== '') {
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      throw new LoomyApiError(`Invalid JSON from Loomy Workspace (HTTP ${res.status})`, `HTTP_${res.status}`)
+    }
+  }
+  const rec = (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed))
+    ? parsed as Record<string, unknown>
+    : undefined
+  if (!res.ok || rec?.success !== true) {
+    const code = typeof rec?.code === 'string' && rec.code.trim() !== ''
+      ? rec.code.trim()
+      : `HTTP_${res.status}`
+    const rawMsg = typeof rec?.error === 'string' && rec.error.trim() !== ''
+      ? rec.error.trim()
+      : typeof rec?.desc === 'string' && rec.desc.trim() !== ''
+        ? rec.desc.trim()
+        : `HTTP ${res.status}`
+    const msg = code === 'FREE_REWARD_VERIFICATION_REQUIRED'
+      ? '领取奖励需要完成安全验证，请在 Loomy 客户端中领取'
+      : code === 'FREE_REWARD_REJECTED'
+        ? '当前账号暂不满足领取条件'
+        : rawMsg
+    throw new LoomyApiError(msg, code, res.status === 401 || res.status === 403 || code === '100002')
+  }
+  const data = rec.data
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+    return {}
+  }
+  return data as Record<string, unknown>
 }
 
 export class LoomyUpstreamClient {
@@ -159,31 +269,124 @@ export class LoomyUpstreamClient {
     return models
   }
 
+  /**
+   * Fetch authoritative live balance & daily check-in activity from Loomy 2.0 Workspace API:
+   * `GET https://loomy.xunfei.cn/api/workspace/auth/points-summary`
+   */
+  async fetchWorkspacePointsSummary(
+    workspaceBaseUrl: string,
+    token: string,
+    signal?: AbortSignal,
+  ): Promise<LoomyWorkspacePointsSummary> {
+    const data = await requestWorkspaceJson('GET', workspaceBaseUrl, 'auth/points-summary', token, undefined, signal)
+    const rawPerm = Number(data.permanent ?? 0)
+    const rawDaily = Number(data.daily ?? 0)
+    const permanent = Number.isFinite(rawPerm) && rawPerm >= 0 ? rawPerm : 0
+    const daily = Number.isFinite(rawDaily) && rawDaily >= 0 ? rawDaily : 0
+    const dailyCheckIn = parseDailyCheckInSnapshot(data.dailyCheckIn)
+    return {
+      permanent,
+      daily,
+      available: permanent + daily,
+      ...(dailyCheckIn !== undefined ? { dailyCheckIn } : {}),
+    }
+  }
+
+  /**
+   * Claim today's official daily check-in reward via Loomy 2.0 Workspace API:
+   * `POST https://loomy.xunfei.cn/api/workspace/points/daily-check-in`
+   *
+   * Note: If the server returns `FREE_REWARD_VERIFICATION_REQUIRED`, this method
+   * throws `LoomyApiError` cleanly and never attempts to solve or bypass CAPTCHA.
+   */
+  async claimWorkspaceDailyCheckIn(
+    workspaceBaseUrl: string,
+    token: string,
+    businessDate: string,
+    signal?: AbortSignal,
+  ): Promise<LoomyDailyCheckInSnapshot> {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate.trim())) {
+      throw new LoomyApiError('签到日期无效，请刷新积分', '100001')
+    }
+    const data = await requestWorkspaceJson(
+      'POST',
+      workspaceBaseUrl,
+      'points/daily-check-in',
+      token,
+      { businessDate: businessDate.trim() },
+      signal,
+    )
+    const snapshot = parseDailyCheckInSnapshot(data.dailyCheckIn)
+    if (!snapshot) {
+      throw new LoomyApiError('签到结果暂未确认，请刷新积分', 'BAD_RESPONSE')
+    }
+    return snapshot
+  }
+
   async fetchCredits(
     baseUrl: string,
     token: string,
     signal?: AbortSignal,
+    workspaceBaseUrl: string = LOOMY_DEFAULT_WORKSPACE_BASE_URL,
   ): Promise<{ credits: LoomyWebCredits; isInternal?: boolean }> {
     const origin = apiOriginOf(baseUrl)
-    const recordsEnvelope = await fetchJson(
-      `${origin}/api/v1/points/records?pageNo=1&pageSize=10&recordType=all`,
-      token,
-      signal,
-    )
+
+    // Query authoritative Loomy 2.0 Workspace points-summary and legacy v1 ledger in parallel.
+    const [wsSettled, recordsSettled] = await Promise.allSettled([
+      this.fetchWorkspacePointsSummary(workspaceBaseUrl, token, signal),
+      fetchJson(
+        `${origin}/api/v1/points/records?pageNo=1&pageSize=10&recordType=all`,
+        token,
+        signal,
+      ),
+    ])
+
+    let wsSummary: LoomyWorkspacePointsSummary | undefined
+    if (wsSettled.status === 'fulfilled') {
+      wsSummary = wsSettled.value
+    } else if (wsSettled.reason instanceof LoomyApiError && wsSettled.reason.isAuthError) {
+      throw wsSettled.reason
+    }
+
+    if (recordsSettled.status === 'rejected' && wsSummary === undefined) {
+      throw recordsSettled.reason
+    }
+
+    const recordsEnvelope = recordsSettled.status === 'fulfilled' ? recordsSettled.value : {}
     const payload = (recordsEnvelope.data ?? {}) as Record<string, unknown>
     const rawBalance = Number(payload.balance ?? 0)
     const rawDaily = Number(payload.dailyBalance ?? 0)
-    const balance = Number.isFinite(rawBalance) ? rawBalance : 0
-    const dailyBalance = Number.isFinite(rawDaily) ? rawDaily : 0
+    const legacyBalance = Number.isFinite(rawBalance) ? rawBalance : 0
+    const legacyDaily = Number.isFinite(rawDaily) ? rawDaily : 0
     const rawAvailable = payload.availableBalance === undefined || payload.availableBalance === null
-      ? balance + dailyBalance
+      ? legacyBalance + legacyDaily
       : Number(payload.availableBalance)
-    const availableBalance = Number.isFinite(rawAvailable) ? rawAvailable : balance + dailyBalance
+    const legacyAvailable = Number.isFinite(rawAvailable) ? rawAvailable : legacyBalance + legacyDaily
+
+    // Prefer authoritative Workspace values over stale legacy v1 balances (e.g. 2000 vs stale 5000).
+    const balance = wsSummary ? wsSummary.permanent : legacyBalance
+    const dailyBalance = wsSummary ? wsSummary.daily : legacyDaily
+    const availableBalance = wsSummary ? wsSummary.available : legacyAvailable
+    const dailyCheckIn = wsSummary?.dailyCheckIn
+
     const rawDailyQuota = Number(payload.dailyQuota)
     const rawDailyConsumed = Number(payload.dailyConsumed)
-    const dailyCycleDate = typeof payload.dailyCycleDate === 'string' && payload.dailyCycleDate.trim() !== ''
-      ? payload.dailyCycleDate.trim()
-      : undefined
+    const dailyQuota = dailyCheckIn
+      ? dailyCheckIn.amount
+      : Number.isFinite(rawDailyQuota)
+        ? rawDailyQuota
+        : undefined
+    const dailyConsumed = dailyCheckIn
+      ? (dailyCheckIn.status === 'claimed' && dailyBalance <= dailyCheckIn.amount
+        ? Math.max(0, dailyCheckIn.amount - dailyBalance)
+        : 0)
+      : Number.isFinite(rawDailyConsumed)
+        ? rawDailyConsumed
+        : undefined
+    const dailyCycleDate = dailyCheckIn?.businessDate
+      ?? (typeof payload.dailyCycleDate === 'string' && payload.dailyCycleDate.trim() !== ''
+        ? payload.dailyCycleDate.trim()
+        : undefined)
     const totalRecords = Number(payload.total ?? 0)
     const rawList = Array.isArray(payload.list) ? payload.list : []
 
@@ -247,9 +450,11 @@ export class LoomyUpstreamClient {
         balance,
         dailyBalance,
         availableBalance,
-        ...(Number.isFinite(rawDailyQuota) ? { dailyQuota: rawDailyQuota } : {}),
-        ...(Number.isFinite(rawDailyConsumed) ? { dailyConsumed: rawDailyConsumed } : {}),
+        ...(dailyQuota !== undefined ? { dailyQuota } : {}),
+        ...(dailyConsumed !== undefined ? { dailyConsumed } : {}),
         ...(dailyCycleDate !== undefined ? { dailyCycleDate } : {}),
+        ...(dailyCheckIn !== undefined ? { dailyCheckIn } : {}),
+        source: wsSummary ? 'workspace' : 'legacy',
         syncedAt: Date.now(),
         totalRecords: Number.isFinite(totalRecords) ? totalRecords : 0,
         recentRecords,
@@ -288,18 +493,108 @@ export class LoomyUpstreamClient {
   }
 
   /**
-   * Perform daily check-in via Loomy's idempotent `POST /api/v1/points/first-login` endpoint.
-   *
-   * Verified live response shape (`code: "000000"`):
-   *   `data: { alreadyProcessed, currentBalance, permanentBalance, dailyBalance,
-   *            dailyQuota, dailyConsumed, dailyCycleDate, registerReward,
-   *            inviteeReward, inviterReward }`
+   * Perform daily check-in against Loomy 2.0's official Workspace API
+   * (`GET /api/workspace/auth/points-summary` + `POST /api/workspace/points/daily-check-in`),
+   * falling back to legacy `POST /api/v1/points/first-login` only if Workspace returns no activity snapshot.
    */
   async checkIn(
     baseUrl: string,
     token: string,
     signal?: AbortSignal,
+    workspaceBaseUrl: string = LOOMY_DEFAULT_WORKSPACE_BASE_URL,
   ): Promise<LoomyFirstLoginCheckInData> {
+    let wsSummary: LoomyWorkspacePointsSummary | undefined
+    try {
+      wsSummary = await this.fetchWorkspacePointsSummary(workspaceBaseUrl, token, signal)
+    } catch (error: unknown) {
+      if (error instanceof LoomyApiError && error.isAuthError) {
+        throw error
+      }
+      // Fall through to legacy first-login when Workspace endpoint is unavailable
+    }
+
+    if (wsSummary?.dailyCheckIn !== undefined) {
+      const dc = wsSummary.dailyCheckIn
+      if (dc.status === 'claimed') {
+        const consumed = wsSummary.daily <= dc.amount ? Math.max(0, dc.amount - wsSummary.daily) : 0
+        return {
+          source: 'workspace',
+          alreadyProcessed: true,
+          activityStatus: 'claimed',
+          activityAmount: dc.amount,
+          resetsAt: dc.resetsAt,
+          currentBalance: wsSummary.available,
+          permanentBalance: wsSummary.permanent,
+          dailyBalance: wsSummary.daily,
+          dailyQuota: dc.amount,
+          dailyConsumed: consumed,
+          dailyCycleDate: dc.businessDate,
+          registerReward: 0,
+          inviteeReward: 0,
+          inviterReward: 0,
+          explicitRewardPoints: 0,
+          desc: '今日已签到',
+        }
+      }
+      if (dc.status === 'inactive') {
+        return {
+          source: 'workspace',
+          alreadyProcessed: true,
+          activityStatus: 'inactive',
+          activityAmount: dc.amount,
+          resetsAt: dc.resetsAt,
+          currentBalance: wsSummary.available,
+          permanentBalance: wsSummary.permanent,
+          dailyBalance: wsSummary.daily,
+          dailyQuota: dc.amount,
+          dailyConsumed: 0,
+          dailyCycleDate: dc.businessDate,
+          registerReward: 0,
+          inviteeReward: 0,
+          inviterReward: 0,
+          explicitRewardPoints: 0,
+          desc: '当前暂无可领取的每日签到活动',
+        }
+      }
+
+      // status === 'available': claim official daily check-in reward now!
+      const claimed = await this.claimWorkspaceDailyCheckIn(workspaceBaseUrl, token, dc.businessDate, signal)
+      if (claimed.status !== 'claimed' || claimed.businessDate !== dc.businessDate) {
+        throw new LoomyApiError('签到结果暂未确认，请刷新积分', 'BAD_RESPONSE')
+      }
+
+      let after = wsSummary
+      try {
+        after = await this.fetchWorkspacePointsSummary(workspaceBaseUrl, token, signal)
+      } catch {
+        after = {
+          permanent: wsSummary.permanent,
+          daily: Math.max(wsSummary.daily, claimed.amount),
+          available: wsSummary.permanent + Math.max(wsSummary.daily, claimed.amount),
+          dailyCheckIn: claimed,
+        }
+      }
+      const consumed = after.daily <= claimed.amount ? Math.max(0, claimed.amount - after.daily) : 0
+      return {
+        source: 'workspace',
+        alreadyProcessed: false,
+        activityStatus: 'claimed',
+        activityAmount: claimed.amount,
+        resetsAt: claimed.resetsAt,
+        currentBalance: after.available,
+        permanentBalance: after.permanent,
+        dailyBalance: after.daily,
+        dailyQuota: claimed.amount,
+        dailyConsumed: consumed,
+        dailyCycleDate: claimed.businessDate,
+        registerReward: 0,
+        inviteeReward: 0,
+        inviterReward: 0,
+        explicitRewardPoints: claimed.amount,
+        desc: '签到成功',
+      }
+    }
+
     const origin = apiOriginOf(baseUrl)
     const env = await requestJson('POST', `${origin}/api/v1/points/first-login`, token, {}, signal)
     const data = (env.data ?? {}) as Record<string, unknown>
@@ -327,6 +622,7 @@ export class LoomyUpstreamClient {
     const desc = typeof env.desc === 'string' && env.desc.trim() !== '' ? env.desc.trim() : '成功'
 
     return {
+      source: 'legacy',
       alreadyProcessed,
       ...(currentBalance !== undefined ? { currentBalance } : {}),
       ...(permanentBalance !== undefined ? { permanentBalance } : {}),

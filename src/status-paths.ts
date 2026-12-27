@@ -8,6 +8,7 @@ export const LOOMY_PLUGIN_ID = 'dsh-connect-loomy'
 export const LOOMY_PROVIDER_ID = 'loomy'
 export const LOOMY_DISPLAY_NAME = 'Loomy'
 export const LOOMY_DEFAULT_BASE_URL = 'https://loomyad.xunfei.cn/api/v1'
+export const LOOMY_DEFAULT_WORKSPACE_BASE_URL = 'https://loomy.xunfei.cn'
 export const LOOMY_SETTINGS_SECTION_ID = 'dsh-connect-loomy'
 export const LOOMY_SETTINGS_SECTION_ORDER = 56
 export const LOOMY_SETTINGS_NAMESPACE_CANDIDATES: readonly string[] = [
@@ -89,6 +90,15 @@ export interface LoomyPointsRecord {
   dailyCycleDate?: string
 }
 
+export type LoomyDailyCheckInActivityStatus = 'available' | 'claimed' | 'inactive'
+
+export interface LoomyDailyCheckInSnapshot {
+  status: LoomyDailyCheckInActivityStatus
+  amount: number
+  businessDate: string
+  resetsAt: string
+}
+
 export interface LoomyWebCredits {
   balance: number
   dailyBalance: number
@@ -96,6 +106,8 @@ export interface LoomyWebCredits {
   dailyQuota?: number
   dailyConsumed?: number
   dailyCycleDate?: string
+  dailyCheckIn?: LoomyDailyCheckInSnapshot
+  source?: 'workspace' | 'legacy'
   syncedAt?: number
   totalRecords: number
   recentRecords: readonly LoomyPointsRecord[]
@@ -108,6 +120,10 @@ export interface LoomyAccountCheckInState {
   checkedInToday: boolean
   checkedInAt?: number
   alreadyCheckedIn?: boolean
+  activityStatus?: LoomyDailyCheckInActivityStatus
+  activityAmount?: number
+  resetsAt?: string
+  verificationRequired?: boolean
   rewardPoints?: number
   lastMessage?: string
   lastError?: string

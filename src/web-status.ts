@@ -157,7 +157,40 @@ export function registerLoomyStatusRoutes(ctx: Context, deps: LoomyStatusRouteDe
       }
     }
 
-    const checkIn = deps.checkInStore?.get(account.id, Date.now(), credits?.dailyCycleDate)
+    let checkIn = deps.checkInStore?.get(account.id, Date.now(), credits?.dailyCycleDate)
+    if (credits?.dailyCheckIn !== undefined) {
+      const dc = credits.dailyCheckIn
+      const sameDay = checkIn !== undefined && checkIn.cycleDate === dc.businessDate
+      checkIn = {
+        cycleDate: dc.businessDate,
+        checkedInToday: dc.status === 'claimed',
+        activityStatus: dc.status,
+        activityAmount: dc.amount,
+        resetsAt: dc.resetsAt,
+        dailyQuota: dc.amount,
+        dailyConsumed: dc.status === 'claimed' && credits.dailyBalance <= dc.amount
+          ? Math.max(0, dc.amount - credits.dailyBalance)
+          : 0,
+        ...(sameDay && checkIn?.checkedInAt !== undefined ? { checkedInAt: checkIn.checkedInAt } : {}),
+        ...(dc.status === 'claimed' && sameDay && checkIn?.alreadyCheckedIn !== undefined ? { alreadyCheckedIn: checkIn.alreadyCheckedIn } : {}),
+        ...(dc.status === 'claimed' && sameDay && checkIn?.rewardPoints !== undefined ? { rewardPoints: checkIn.rewardPoints } : {}),
+        ...(dc.status === 'claimed' && sameDay && checkIn?.lastMessage !== undefined ? { lastMessage: checkIn.lastMessage } : {}),
+        ...(dc.status !== 'claimed' && sameDay && checkIn?.lastError !== undefined ? { lastError: checkIn.lastError } : {}),
+        ...(dc.status !== 'claimed' && sameDay && checkIn?.verificationRequired ? { verificationRequired: true } : {}),
+      }
+      if (dc.status === 'claimed') {
+        deps.checkInStore?.recordSuccess(account.id, {
+          cycleDate: dc.businessDate,
+          alreadyCheckedIn: checkIn.alreadyCheckedIn ?? true,
+          activityStatus: 'claimed',
+          activityAmount: dc.amount,
+          resetsAt: dc.resetsAt,
+          dailyQuota: dc.amount,
+          ...(checkIn.dailyConsumed !== undefined ? { dailyConsumed: checkIn.dailyConsumed } : {}),
+          lastMessage: checkIn.lastMessage ?? `今日已签到（每日积分 ${credits.dailyBalance}/${dc.amount}）`,
+        })
+      }
+    }
     if (credits !== undefined && checkIn !== undefined) {
       const mergedQuota = credits.dailyQuota ?? (checkIn.checkedInToday ? checkIn.dailyQuota : undefined)
       const derivedConsumed = mergedQuota !== undefined && credits.dailyBalance <= mergedQuota
@@ -252,7 +285,33 @@ export function registerLoomyStatusRoutes(ctx: Context, deps: LoomyStatusRouteDe
       const dailyDelta = prevDaily !== undefined && freshDaily !== undefined
         ? Math.max(0, freshDaily - prevDaily)
         : 0
-      const rewardPoints = fl.explicitRewardPoints + dailyDelta
+      const rewardPoints = fl.source === 'workspace'
+        ? fl.explicitRewardPoints
+        : (fl.explicitRewardPoints + dailyDelta)
+
+      if (fl.activityStatus === 'inactive') {
+        const message = '当前暂无可领取的每日签到活动'
+        deps.checkInStore?.recordSuccess(account.id, {
+          cycleDate,
+          alreadyCheckedIn: true,
+          activityStatus: 'inactive',
+          ...(fl.activityAmount !== undefined ? { activityAmount: fl.activityAmount } : {}),
+          ...(fl.resetsAt !== undefined ? { resetsAt: fl.resetsAt } : {}),
+          ...(fl.dailyQuota !== undefined ? { dailyQuota: fl.dailyQuota } : {}),
+          lastMessage: message,
+        })
+        return {
+          accountId: account.id,
+          label,
+          status: 'skipped',
+          message,
+          cycleDate,
+          ...(freshDaily !== undefined ? { dailyBalance: freshDaily } : {}),
+          ...(freshPerm !== undefined ? { permanentBalance: freshPerm } : {}),
+          ...(freshAvail !== undefined ? { availableBalance: freshAvail } : {}),
+        }
+      }
+
       const isAlready = fl.alreadyProcessed && rewardPoints === 0
       const dailyInfo = freshDaily !== undefined
         ? (fl.dailyQuota !== undefined ? `每日积分 ${freshDaily}/${fl.dailyQuota}` : `每日积分 ${freshDaily}`)
@@ -266,6 +325,9 @@ export function registerLoomyStatusRoutes(ctx: Context, deps: LoomyStatusRouteDe
       deps.checkInStore?.recordSuccess(account.id, {
         cycleDate,
         alreadyCheckedIn: isAlready,
+        activityStatus: fl.activityStatus ?? 'claimed',
+        ...(fl.activityAmount !== undefined ? { activityAmount: fl.activityAmount } : {}),
+        ...(fl.resetsAt !== undefined ? { resetsAt: fl.resetsAt } : {}),
         ...(rewardPoints > 0 ? { rewardPoints } : {}),
         ...(fl.dailyQuota !== undefined ? { dailyQuota: fl.dailyQuota } : {}),
         ...(fl.dailyConsumed !== undefined ? { dailyConsumed: fl.dailyConsumed } : {}),
@@ -287,15 +349,26 @@ export function registerLoomyStatusRoutes(ctx: Context, deps: LoomyStatusRouteDe
       const msg = safeErrorMessage(error)
       const isAuthError = error instanceof LoomyApiError && error.isAuthError
       const code = error instanceof LoomyApiError ? error.code : undefined
+      const verificationRequired = code === 'FREE_REWARD_VERIFICATION_REQUIRED'
       if (isAuthError) {
         deps.pool.recordFailure(account.id, '*', 'auth-expired', msg)
       }
-      deps.checkInStore?.recordFailure(account.id, msg)
+      deps.checkInStore?.recordFailure(
+        account.id,
+        msg,
+        Date.now(),
+        undefined,
+        verificationRequired ? { verificationRequired: true } : undefined,
+      )
       return {
         accountId: account.id,
         label,
         status: 'failed',
-        message: isAuthError ? `登录态已失效：${msg}` : `签到失败：${msg}`,
+        message: isAuthError
+          ? `登录态已失效：${msg}`
+          : verificationRequired
+            ? msg
+            : `签到失败：${msg}`,
         error: msg,
         ...(code !== undefined ? { code } : {}),
       }

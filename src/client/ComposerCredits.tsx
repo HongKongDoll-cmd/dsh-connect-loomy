@@ -162,14 +162,23 @@ export function ComposerCredits(props: ComposerCreditsProps): JSX.Element | null
               <button
                 type="button"
                 className="dsm-loomy-btn"
-                disabled={checkingIn || usage.account.checkIn?.checkedInToday === true}
+                disabled={
+                  checkingIn
+                  || usage.account.checkIn?.checkedInToday === true
+                  || usage.account.checkIn?.activityStatus === 'claimed'
+                  || usage.account.checkIn?.activityStatus === 'inactive'
+                }
                 onClick={() => { if (usage.account) void checkInActive(usage.account.id) }}
               >
                 {checkingIn
                   ? t('checkin.btn.running')
-                  : usage.account.checkIn?.checkedInToday
+                  : usage.account.checkIn?.checkedInToday || usage.account.checkIn?.activityStatus === 'claimed'
                     ? t('checkin.btn.done')
-                    : t('checkin.btn.one')}
+                    : usage.account.checkIn?.activityStatus === 'inactive'
+                      ? t('checkin.btn.inactive')
+                      : usage.account.checkIn?.activityStatus === 'available' && usage.account.checkIn.activityAmount !== undefined && usage.account.checkIn.activityAmount > 0
+                        ? `${t('checkin.btn.one')} +${usage.account.checkIn.activityAmount.toLocaleString()}`
+                        : t('checkin.btn.one')}
               </button>
             )}
             <button

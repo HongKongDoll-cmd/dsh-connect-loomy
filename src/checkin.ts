@@ -11,7 +11,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import type { LoomyAccountCheckInState } from './status-paths.ts'
+import type { LoomyAccountCheckInState, LoomyDailyCheckInActivityStatus } from './status-paths.ts'
 
 interface CheckInStateFile {
   version: 1
@@ -45,10 +45,17 @@ export interface RecordCheckInSuccessInput {
   cycleDate?: string
   checkedInAt?: number
   alreadyCheckedIn: boolean
+  activityStatus?: LoomyDailyCheckInActivityStatus
+  activityAmount?: number
+  resetsAt?: string
   rewardPoints?: number
   dailyQuota?: number
   dailyConsumed?: number
   lastMessage: string
+}
+
+function isValidActivityStatus(value: unknown): value is LoomyDailyCheckInActivityStatus {
+  return value === 'available' || value === 'claimed' || value === 'inactive'
 }
 
 export class LoomyCheckInStore {
@@ -75,6 +82,10 @@ export class LoomyCheckInStore {
                   checkedInToday: row.checkedInToday === true,
                   ...(typeof row.checkedInAt === 'number' && Number.isFinite(row.checkedInAt) ? { checkedInAt: row.checkedInAt } : {}),
                   ...(typeof row.alreadyCheckedIn === 'boolean' ? { alreadyCheckedIn: row.alreadyCheckedIn } : {}),
+                  ...(isValidActivityStatus(row.activityStatus) ? { activityStatus: row.activityStatus } : {}),
+                  ...(typeof row.activityAmount === 'number' && Number.isFinite(row.activityAmount) ? { activityAmount: row.activityAmount } : {}),
+                  ...(typeof row.resetsAt === 'string' && row.resetsAt !== '' ? { resetsAt: row.resetsAt } : {}),
+                  ...(typeof row.verificationRequired === 'boolean' ? { verificationRequired: row.verificationRequired } : {}),
                   ...(typeof row.rewardPoints === 'number' && Number.isFinite(row.rewardPoints) ? { rewardPoints: row.rewardPoints } : {}),
                   ...(typeof row.lastMessage === 'string' && row.lastMessage !== '' ? { lastMessage: row.lastMessage } : {}),
                   ...(typeof row.lastError === 'string' && row.lastError !== '' ? { lastError: row.lastError } : {}),
@@ -125,6 +136,15 @@ export class LoomyCheckInStore {
         checkedInToday: false,
       }
     }
+    if (stored.resetsAt !== undefined) {
+      const resetMs = Date.parse(stored.resetsAt)
+      if (Number.isFinite(resetMs) && nowMs >= resetMs) {
+        return {
+          cycleDate: today,
+          checkedInToday: false,
+        }
+      }
+    }
     return { ...stored }
   }
 
@@ -145,10 +165,15 @@ export class LoomyCheckInStore {
     const cycleDate = isValidCycleDate(input.cycleDate) ? input.cycleDate.trim() : shanghaiDateKey(nowMs)
     const next: LoomyAccountCheckInState = {
       cycleDate,
-      checkedInToday: true,
+      checkedInToday: input.activityStatus ? input.activityStatus === 'claimed' : true,
       checkedInAt: input.checkedInAt ?? nowMs,
       alreadyCheckedIn: input.alreadyCheckedIn,
       lastMessage: input.lastMessage,
+      ...(input.activityStatus !== undefined ? { activityStatus: input.activityStatus } : {}),
+      ...(input.activityAmount !== undefined && Number.isFinite(input.activityAmount)
+        ? { activityAmount: input.activityAmount }
+        : {}),
+      ...(input.resetsAt !== undefined && input.resetsAt !== '' ? { resetsAt: input.resetsAt } : {}),
       ...(input.rewardPoints !== undefined && Number.isFinite(input.rewardPoints)
         ? { rewardPoints: input.rewardPoints }
         : {}),
@@ -169,6 +194,7 @@ export class LoomyCheckInStore {
     errorMessage: string,
     nowMs: number = Date.now(),
     serverCycleDate?: string,
+    options?: { verificationRequired?: boolean },
   ): LoomyAccountCheckInState {
     const state = this.read()
     const today = isValidCycleDate(serverCycleDate) ? serverCycleDate.trim() : shanghaiDateKey(nowMs)
@@ -179,6 +205,7 @@ export class LoomyCheckInStore {
       cycleDate: today,
       checkedInToday: sameDay ? prev.checkedInToday : false,
       lastError: errorMessage.slice(0, 300),
+      ...(options?.verificationRequired === true ? { verificationRequired: true } : {}),
     }
     state.accounts[accountId] = next
     this.write(state)
