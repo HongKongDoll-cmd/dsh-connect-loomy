@@ -23,7 +23,7 @@
 - **通过 DSH 插件市场 / Release 预构建包安装（推荐，免构建脚本）**：
   在插件市场收录后直接搜索 `dsh-connect-loomy` 一键安装；或安装 GitHub Release 发布的 `.tgz` 预构建包：
   ```sh
-  dsh plugin add https://github.com/HongKongDoll-cmd/dsh-connect-loomy/releases/latest/download/dsh-connect-loomy-0.4.0.tgz
+  dsh plugin add https://github.com/HongKongDoll-cmd/dsh-connect-loomy/releases/latest/download/dsh-connect-loomy-0.4.1.tgz
   ```
 - **本地插件目录添加（开发联调推荐）**：
   在 DSH 打开 **插件 → 添加本地插件** 选择本仓库目录，修改源码时执行 `npm run dev` 自动构建 `lib/`。

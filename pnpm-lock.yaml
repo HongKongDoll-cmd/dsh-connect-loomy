@@ -12,34 +12,34 @@ importers:
         specifier: '>=4.0.1-rc.1 <5.0.0 || >=4.0.2 <5.0.0'
         version: 4.1.0(@deepseek-ai/cordis-plugin-include@1.0.10)(@deepseek-ai/cordis-plugin-loader@1.0.6(@deepseek-ai/cordis@4.1.0)(node-addon-require-builtin@0.1.10))
       '@deepseek-ai/dsh-atomic-write':
-        specifier: '>=0.1.7-rc.1 <0.3.0-0'
+        specifier: '>=0.1.7-rc.1'
         version: 0.1.7-rc.2(@deepseek-ai/cordis@4.1.0)
       '@deepseek-ai/dsh-attachment':
-        specifier: '>=0.1.7-rc.1 <0.3.0-0'
+        specifier: '>=0.1.7-rc.1'
         version: 0.1.7-rc.2(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-brand@0.1.7-rc.2(@deepseek-ai/cordis@4.1.0))
       '@deepseek-ai/dsh-client-ui-primitives':
-        specifier: '>=0.1.7-rc.1 <0.3.0-0'
+        specifier: '>=0.1.7-rc.1'
         version: 0.1.7-rc.2(@deepseek-ai/cordis@4.1.0)
       '@deepseek-ai/dsh-client-ui-renderer':
-        specifier: '>=0.1.7-rc.1 <0.3.0-0'
+        specifier: '>=0.1.7-rc.1'
         version: 0.1.7-rc.2(@deepseek-ai/cordis@4.1.0)
       '@deepseek-ai/dsh-client-ui-settings':
-        specifier: '>=0.1.7-rc.1 <0.3.0-0'
+        specifier: '>=0.1.7-rc.1'
         version: 0.1.7-rc.2(@deepseek-ai/cordis@4.1.0)
       '@deepseek-ai/dsh-home-paths':
-        specifier: '>=0.1.7-rc.1 <0.3.0-0'
+        specifier: '>=0.1.7-rc.1'
         version: 0.1.7-rc.2(@deepseek-ai/cordis@4.1.0)
       '@deepseek-ai/dsh-host-webserver':
-        specifier: '>=0.1.7-rc.1 <0.3.0-0'
+        specifier: '>=0.1.7-rc.1'
         version: 0.1.7-rc.2(@deepseek-ai/cordis@4.1.0)
       '@deepseek-ai/dsh-llm':
-        specifier: '>=0.1.7-rc.1 <0.3.0-0'
+        specifier: '>=0.1.7-rc.1'
         version: 0.1.7-rc.2(@deepseek-ai/cordis@4.1.0)
       '@deepseek-ai/dsh-llm-pi-ai':
-        specifier: '>=0.1.7-rc.1 <0.3.0-0'
+        specifier: '>=0.1.7-rc.1'
         version: 0.1.7-rc.2(5b6ec9c1cab7e660787ac17ebafed926)
       '@deepseek-ai/dsh-settings':
-        specifier: '>=0.1.7-rc.1 <0.3.0-0'
+        specifier: '>=0.1.7-rc.1'
         version: 0.1.7-rc.2(5ff83cb61805055902dae6e3bd8d2464)
       '@deepseek-ai/schemastery':
         specifier: 3.19.0

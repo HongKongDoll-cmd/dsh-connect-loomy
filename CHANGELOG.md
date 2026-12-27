@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-connect-loomy` will be documented in this file.
 
+## [0.4.1] - 2026-12-27
+
+### Fixed
+- Synced 10 `@deepseek-ai/dsh-*` peer dependency specifiers in `pnpm-lock.yaml` with `package.json` (`>=0.1.7-rc.1`), fixing `pnpm install --frozen-lockfile` failures in CI and Release workflows since `v0.3.0`.
+- Upgraded GitHub Actions workflows (`.github/workflows/ci.yml`, `.github/workflows/release.yml`) to Node.js 24-native major versions: `actions/checkout@v7`, `pnpm/action-setup@v6`, `actions/setup-node@v7`, and `softprops/action-gh-release@v3`.
+
 ## [0.4.0] - 2026-12-27
 
 ### Added

@@ -19,7 +19,7 @@ Connects **iFlyTek Loomy** (`loomy.xunfei.cn`) models and multi-account pools to
 
 - **Prebuilt GitHub Release tarball (recommended, no build scripts required)**:
   ```sh
-  dsh plugin add https://github.com/HongKongDoll-cmd/dsh-connect-loomy/releases/latest/download/dsh-connect-loomy-0.4.0.tgz
+  dsh plugin add https://github.com/HongKongDoll-cmd/dsh-connect-loomy/releases/latest/download/dsh-connect-loomy-0.4.1.tgz
   ```
 - **Local checkout / development**:
   ```sh
